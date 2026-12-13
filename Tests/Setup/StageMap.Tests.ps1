@@ -107,6 +107,16 @@ try {
         $base.Setup.Paths.Remove($name)
     }
 
+    $base.Setup.Paths.GoldManifest = "$export/protected.json"
+    Write-SetupJson $file $base
+    Assert-SetupError { Invoke-ClipSetup -ConfigPath $file -ExportPath $export } 'separate'
+    Assert-SetupError { Invoke-ClipSetup -ConfigPath $file -ExportPath $export -Apply } 'separate'
+    Assert-Setup (-not [IO.Path]::Exists($export)) 'A file blocked the planned manifest folder.'
+    $sibling = Join-Path $root.FullName 'target.json.backup.json'
+    $null = Invoke-ClipSetup -ConfigPath $file -ExportPath $sibling -Apply
+    Assert-Setup ((Get-ClipConfiguration $sibling).Setup.Paths.GoldManifest -eq "$export/protected.json") 'A sibling export failed.'
+    $base.Setup.Paths.Remove('GoldManifest')
+
     $base.Setup.StageMap = @{ Guard = @('PC', 'Render'); Convert = 'Render' }
     $base.Setup.Targets.Render = @{
         Kind = 'Linux'

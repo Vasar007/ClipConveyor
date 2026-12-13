@@ -115,6 +115,9 @@ try {
         @{ Library = "$absent/data"; Quarantine = $absent }
         @{ Library = $absent; Taste = "$absent/" }
         @{ GoldManifest = "$work/Telegram" }
+        @{ GoldManifest = "$work/Telegram/Sandbox/PC" }
+        @{ GoldManifest = "$work/Telegram/Sandbox/Service" }
+        @{ GoldManifest = "$work/Telegram/Sandbox/Bot" }
     )) {
         $locations.Work = $work
         $data.Setup.Paths = $locations
@@ -134,6 +137,24 @@ try {
         Assert-SetupError { Get-ClipConfiguration $file } 'folder'
     }
     Assert-Setup ([IO.File]::ReadAllText("$workspace/Telegram") -ceq 'keep') 'The blocked file changed.'
+    $state = Join-Path $root.FullName 'state'
+    $null = [IO.Directory]::CreateDirectory("$state/Telegram")
+    [IO.File]::WriteAllText("$state/Telegram/Sandbox", 'preserve')
+    foreach ($layout in @(
+        @{ Setup = @{ Paths = @{ Work = $state } } }
+        @{ Setup = @{ Paths = @{ Work = $work } }; Telegram = @{ ServiceWork = $state } }
+    )) {
+        Write-SetupJson $file $layout
+        Assert-SetupError { Get-ClipConfiguration $file } 'folder'
+    }
+    $null = [IO.Directory]::CreateDirectory("$state/Telegram/Live")
+    [IO.File]::WriteAllText("$state/Telegram/Live/Service", 'preserve')
+    $layout = @{ Setup = @{ Paths = @{ Work = $state }; Preset = 'Split' }; Telegram = @{ Mode = 'Live' } }
+    Write-SetupJson $file $layout
+    Assert-Setup ((Get-ClipConfiguration $file).Setup.LocalTarget -eq 'PC') 'An unused service folder blocked the split PC.'
+    $layout.Setup.LocalTarget = 'Service'
+    Write-SetupJson $file $layout
+    Assert-SetupError { Get-ClipConfiguration $file } 'folder'
 
     $linkedCheckout = Join-Path $root.FullName 'linked checkout'
     $null = [IO.Directory]::CreateDirectory($linkedCheckout)

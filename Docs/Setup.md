@@ -88,9 +88,19 @@ Keep work, taste files and media outside every Git repository.
 `GoldManifest` names a private file that identifies protected recordings.
 Setup never creates it. A missing or invalid manifest blocks moves.
 Prepare it before you enable moves, removal or retention.
-The recorder can start empty. If it contains MP4 files, at least one
-name must match `Recordings.NamePattern` and supply the `saved` group.
-Setup inspects names at the root and one folder below it.
+The recorder can start empty. For the first save, use a game folder
+directly under `Recorder`. With the example path and default file pattern,
+this fictional recording has a valid name.
+
+```text
+C:/ClipLab/Inbox/Arena/Arena 2041.01.01 - 01.40.05.01.DVR.mp4
+```
+
+The `saved` group of `Recordings.NamePattern` must match
+`Recordings.SaveTimeFormat`. Its default is `yyyy.MM.dd - HH.mm.ss`.
+Setup inspects file names only. A file directly in the inbox cannot
+satisfy the test. A folder in `Recordings.Skip` cannot satisfy it either.
+Keep `Recordings.Allow` empty until the first Take decision.
 `Archive` is optional. Leave it empty to use quarantine for retention.
 If an archive is offline, the mover leaves the recording in place.
 
@@ -126,8 +136,10 @@ After you review the preview, apply the local configuration.
 
 Setup probes the tools again. It creates the work folder and, on the PC,
 the library, quarantine and taste folders. It never creates the recorder
-or archive root. A checkout needs Git and the project pre-commit hook.
+or archive root. A checkout needs [Git 2.31 or later](https://git-scm.com/docs/git-rev-parse/2.31.0)
+and the project pre-commit hook.
 Setup sets local `core.hooksPath` to `.githooks`.
+A later change to the global configuration leaves the local choice in place.
 It stops for a custom hook path or existing hooks in the default folder.
 Keep those hooks. Use a fresh clone for setup or a separate code copy
 without Git metadata.
@@ -182,9 +194,15 @@ For a common executable name, give its full path.
 
 Set the limits from measurements on your PC. The example values are illustrative.
 A zero disables one limit. Disabling the process guard leaves resource limits active.
-If a required reading fails, the guard pauses work. Posting can continue.
-In live mode, an empty process list pauses heavy work on the PC
-unless you explicitly disable the process guard.
+Before any live PC run, list the game and build processes or explicitly
+set `Setup.Guard.Enabled` to false. This applies to manual runs too.
+It does not affect the first token prompt.
+
+A matching process or a resource limit pauses heavy work.
+If a required reading fails, the guard returns `Unavailable`.
+An enabled guard with an empty list on a live PC gives the same result.
+The runner reports `Failed` and skips heavy work. Fix the list or probe
+before the next run. The split posting service can continue.
 For a small disposable trial, set `MinFreeDiskGB` to zero in the trial file.
 
 The PC requests a Windows toast once at the start of heavy work.
@@ -342,7 +360,7 @@ supported layouts gives `Runnable = false`. The runner refuses that map.
 ## Troubleshooting
 
 - If a probe fails, run it as the job account. Use the same executable path.
-- If the guard reports `Unavailable`, inspect the configured paths and system counters.
+- If the guard reports `Unavailable`, inspect the process list, data paths and system counters.
 - If setup reports a job conflict, inspect the existing job under its current account.
   Setup keeps jobs whose ownership it cannot establish.
 - If setup stops after a local change, fix the error and repeat the same command.

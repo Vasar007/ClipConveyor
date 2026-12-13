@@ -26,9 +26,11 @@ if ($IsWindows) {
     )
     # Match the CREDENTIALW ABI without opening the real vault.
     $layout = [ClipConveyor.WindowsTokenStore].GetNestedType('Credential', [Reflection.BindingFlags]::NonPublic)
-    $size, $blob, $user = if ([IntPtr]::Size -eq 8) { 80, 40, 72 } else { 52, 28, 48 }
+    $size, $blob, $persist, $user = if ([IntPtr]::Size -eq 8) { 80, 40, 48, 72 } else { 52, 28, 32, 48 }
     if ([Runtime.InteropServices.Marshal]::SizeOf([type]$layout) -ne $size -or
+        [Runtime.InteropServices.Marshal]::OffsetOf($layout, 'Type').ToInt32() -ne 4 -or
         [Runtime.InteropServices.Marshal]::OffsetOf($layout, 'Blob').ToInt32() -ne $blob -or
+        [Runtime.InteropServices.Marshal]::OffsetOf($layout, 'Persist').ToInt32() -ne $persist -or
         [Runtime.InteropServices.Marshal]::OffsetOf($layout, 'UserName').ToInt32() -ne $user) {
         throw 'The stored credential does not match the Windows structure.'
     }

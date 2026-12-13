@@ -132,16 +132,20 @@ function Enable-ClipHook {
 
     $arguments = '-C', $script:ProjectRoot
     $current = Invoke-ClipTool git ($arguments + 'config' + '--get' + 'core.hooksPath') $TimeoutSeconds -Capture
-    if ($current.ExitCode -eq 0 -and $current.Output.TrimEnd() -ceq '.githooks') { return }
-    if ($current.ExitCode -ne 1) {
-        throw 'Cannot safely change core.hooksPath. Inspect the local Git configuration.'
+    if ($current.ExitCode -eq 0 -and $current.Output.TrimEnd() -ceq '.githooks') {
+        $local = Invoke-ClipTool git ($arguments + 'config' + '--local' + '--get-all' + 'core.hooksPath') $TimeoutSeconds -Capture
+        if ($local.ExitCode -eq 0 -and $local.Output.TrimEnd() -ceq '.githooks') { return }
+        if ($local.ExitCode -ne 1) { throw 'Cannot safely change the local Git hook path.' }
+    }
+    elseif ($current.ExitCode -ne 1) {
+        throw 'Cannot safely change core.hooksPath. Inspect the effective Git configuration.'
     }
     $lookup = Invoke-ClipTool git ($arguments + 'rev-parse' + '--path-format=absolute' + '--git-path' + 'hooks') $TimeoutSeconds -Capture
     $directory = $lookup.Output.TrimEnd()
     if ($lookup.ExitCode -ne 0 -or -not [IO.Path]::IsPathFullyQualified($directory)) {
         throw 'Git could not locate its hooks directory.'
     }
-    if ([IO.Directory]::Exists($directory)) {
+    if ($current.ExitCode -eq 1 -and [IO.Directory]::Exists($directory)) {
         foreach ($file in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
             if ($file -notlike '*.sample') { throw 'Keep the existing Git hook. Run the data scan manually.' }
         }

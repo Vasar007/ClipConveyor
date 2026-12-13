@@ -35,19 +35,35 @@ function Assert-ClipRecordingPattern {
         throw 'Capture the save time in a named group called saved in Recordings.NamePattern.'
     }
 
-    # Look at names only. A new recorder folder can be empty before its first save.
+    $root = $Config.Setup.Paths.Recorder
+    if (-not $root) { return }
+    if ($recordings['SaveTimeFormat'] -isnot [string] -or [string]::IsNullOrWhiteSpace($recordings.SaveTimeFormat)) {
+        throw 'Give Recordings.SaveTimeFormat for the saved group of Recordings.NamePattern.'
+    }
+    $skip = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in $recordings['Skip']) { $null = $skip.Add($name) }
+
+    # Match the name and local time without opening the recording or requiring prior approval.
     $options = [IO.EnumerationOptions]::new()
     $options.RecurseSubdirectories = $true
     $options.MaxRecursionDepth = 1
-    $options.MatchCasing = [IO.MatchCasing]::CaseInsensitive
-    $options.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
+    $options.AttributesToSkip = $options.AttributesToSkip -bor [IO.FileAttributes]::ReparsePoint
+    $options.IgnoreInaccessible = $false
     $found = $false
-    foreach ($file in [IO.Directory]::EnumerateFiles($Config.Setup.Paths.Recorder, '*.mp4', $options)) {
+    foreach ($file in [IO.Directory]::EnumerateFiles($root, '*', $options)) {
         $found = $true
+        $folder = [IO.Path]::GetRelativePath($root, [IO.Path]::GetDirectoryName($file))
+        if ($folder -eq '.' -or $skip.Contains($folder)) { continue }
         $match = $pattern.Match([IO.Path]::GetFileName($file))
-        if ($match.Groups['saved'].Success) { return }
+        if (-not $match.Groups['saved'].Success) { continue }
+        $saved = [DateTimeOffset]::MinValue
+        $valid = [DateTimeOffset]::TryParseExact(
+            $match.Groups['saved'].Value, $recordings.SaveTimeFormat,
+            [cultureinfo]::InvariantCulture, 'AssumeLocal', [ref]$saved
+        )
+        if ($valid -and -not [TimeZoneInfo]::Local.IsInvalidTime($saved.DateTime)) { return }
     }
-    if ($found) { throw 'No recording name matched Recordings.NamePattern. Inspect the saved group.' }
+    if ($found) { throw 'No eligible file matched Recordings.NamePattern and SaveTimeFormat in a game folder.' }
 }
 
 function Assert-ClipDeployment {
@@ -96,6 +112,7 @@ function Export-ClipStageMap {
     param([System.Collections.IDictionary] $Settings, [string] $Path, [switch] $Apply)
 
     Assert-ClipExternalPath -Path $Path
+    if ($Settings.Config.Setup.LocalTarget -eq 'PC') { Assert-ClipRecordingPattern $Settings.Config }
     Assert-ClipPathLayout -Config $Settings.Config -ExportPath $Path
     if ([IO.Path]::GetExtension($Path) -ne '.json' -or
         -not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($Path)) -or

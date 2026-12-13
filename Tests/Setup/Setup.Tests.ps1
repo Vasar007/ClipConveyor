@@ -5,7 +5,11 @@ $ErrorActionPreference = 'Stop'
 . "$PSScriptRoot/Support.ps1"
 
 $root = [IO.Directory]::CreateTempSubdirectory('clip-setup-test-')
+$globalConfig = $env:GIT_CONFIG_GLOBAL
+$systemPolicy = $env:GIT_CONFIG_NOSYSTEM
 try {
+    $env:GIT_CONFIG_GLOBAL = Join-Path $root.FullName 'test.gitconfig'
+    $env:GIT_CONFIG_NOSYSTEM = '1'
     $project = Initialize-SetupFixture $root.FullName
     $setup = Join-Path $project 'Setup-ClipConveyor.ps1'
     $file = Join-Path $root.FullName 'private.json'
@@ -68,6 +72,11 @@ function Set-ClipBotToken {
     Assert-SetupError { & $setup -ConfigPath $file -DryRun -CheckTools } 'Dry runs'
     Assert-SetupError { & $setup -ConfigPath $file -StoreToken -Apply } 'only for live'
 
+    [IO.File]::WriteAllLines($env:GIT_CONFIG_GLOBAL, [string[]]@('[core]', 'hooksPath = shared-hooks'))
+    Assert-SetupError { & $setup -ConfigPath $file -Apply } 'cannot safely change'
+    $hooks = git -C $project config --get core.hooksPath
+    Assert-Setup ($hooks -ceq 'shared-hooks' -and -not [IO.Path]::Exists($work)) 'The inherited hook changed.'
+    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
     git -C $project config --local core.hooksPath other-hooks
     if ($LASTEXITCODE) { throw 'Cannot prepare the test hook path.' }
     Assert-SetupError { & $setup -ConfigPath $file -Apply } 'cannot safely change'
@@ -91,6 +100,13 @@ function Set-ClipBotToken {
     [IO.File]::WriteAllText($sentinel, 'unchanged')
     $null = & $setup -ConfigPath $file -Apply
     Assert-Setup ([IO.File]::ReadAllText($sentinel) -ceq 'unchanged') 'Setup damaged previous work.'
+    git -C $project config --local --unset core.hooksPath
+    if ($LASTEXITCODE) { throw 'Cannot prepare the inherited hook case.' }
+    [IO.File]::WriteAllLines($env:GIT_CONFIG_GLOBAL, [string[]]@('[core]', 'hooksPath = .githooks'))
+    $null = & $setup -ConfigPath $file -Apply
+    $hooks = git -C $project config --local --get core.hooksPath
+    Assert-Setup ($hooks -ceq '.githooks') 'The checkout lost its hook when the inherited choice changed.'
+    [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
     if ($IsLinux) {
         $mode = [IO.File]::GetUnixFileMode($work)
         Assert-Setup ($mode -eq [IO.UnixFileMode]'UserRead,UserWrite,UserExecute') 'The service needs a private work folder.'
@@ -191,6 +207,8 @@ function Set-ClipBotToken {
         $pc.Recordings.NamePattern = $pattern
         Write-SetupJson $file $pc
         Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
+        Assert-SetupError { & $setup -ConfigPath $file -ExportPath "$work/map.json" -Apply } 'NamePattern'
+        Assert-Setup (-not [IO.Path]::Exists("$work/map.json")) 'Setup exported a broken pattern.'
     }
     $pc.Recordings.Allow = @()
     $pc.Recordings.NamePattern = '\A.+ (?<saved>\d{8})\.mp4\z'
@@ -201,7 +219,20 @@ function Set-ClipBotToken {
     $null = [IO.Directory]::CreateDirectory("$recorder/example")
     [IO.File]::WriteAllText("$recorder/example/no-date.mp4", '')
     Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
+    [IO.File]::WriteAllText("$recorder/trial 20410101.MP4", '')
+    Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
     [IO.File]::WriteAllText("$recorder/example/trial 20410101.MP4", '')
+    $pc.Recordings.SaveTimeFormat = 'yyyy-MM-dd'
+    Write-SetupJson $file $pc
+    Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
+    $pc.Recordings.SaveTimeFormat = 'yyyyMMdd'
+    $pc.Recordings.Skip = @('EXAMPLE')
+    Write-SetupJson $file $pc
+    Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
+    $pc.Recordings.Skip = @()
+    $pc.Recordings.NamePattern = '\A.+ (?<saved>\d{8})\.mov\z'
+    [IO.File]::WriteAllText("$recorder/example/custom 20410101.mov", '')
+    Write-SetupJson $file $pc
     $valid = & $setup -ConfigPath $file
     Assert-Setup ($valid.Status -eq 'Preview') 'Setup rejected a custom matching name.'
     $pc.Telegram = $service.Telegram
@@ -248,6 +279,15 @@ function Set-ClipBotToken {
     $pc.Setup.Paths.Archive = "$work/absent"
     $pc.Telegram = @{ Mode = 'Sandbox' }
     $pc.Pipeline.OfflineResult = $answer
+    foreach ($folder in 'Work', 'Taste', 'Quarantine') {
+        $previous = $pc.Setup.Paths[$folder]
+        $pc.Setup.Paths[$folder] = "$work/absent/child"
+        Write-SetupJson $file $pc
+        Assert-SetupError { Invoke-ClipSetup -ConfigPath $file -Apply } 'archive'
+        Assert-Setup (-not [IO.Directory]::Exists("$work/absent")) 'A data path created the offline archive.'
+        $pc.Setup.Paths[$folder] = $previous
+    }
+    $pc.Setup.Paths.Archive = "$work/pc/absent"
     Write-SetupJson $file $pc
     $action = if ($IsWindows) { 'Install' } else { 'Keep' }
     $prepared = Invoke-ClipSetup -ConfigPath $file -Schedule $action -Apply
@@ -266,5 +306,7 @@ function Set-ClipBotToken {
     "Setup passed $script:assertions assertions."
 }
 finally {
+    $env:GIT_CONFIG_GLOBAL = $globalConfig
+    $env:GIT_CONFIG_NOSYSTEM = $systemPolicy
     Clear-SetupFixture $root
 }

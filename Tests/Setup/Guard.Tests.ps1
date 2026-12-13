@@ -25,9 +25,14 @@ if ($IsWindows) {
     if ($start.ArgumentList[-1] -match '\.Show\s*\(' -or $start.Environment.ContainsKey('PSModulePath')) {
         throw 'Toast preparation must isolate Windows PowerShell and omit delivery.'
     }
+    $delivery = (Get-ClipToastStartInfo -Deliver).ArgumentList[-1]
+    if (-not $delivery.StartsWith($start.ArgumentList[-1]) -or -not $delivery.EndsWith('$notifier.Show($toast)')) {
+        throw 'The delivery command must send the prepared toast.'
+    }
+    $checks++
     $child = [Diagnostics.Process]::Start($start)
     try {
-        $child.BeginOutputReadLine()
+        $result = $child.StandardOutput.ReadToEndAsync()
         $child.BeginErrorReadLine()
         if (-not $child.WaitForExit(30000)) {
             $child.Kill()
@@ -35,6 +40,10 @@ if ($IsWindows) {
             throw 'Windows toast preparation timed out.'
         }
         # A host without a desktop shortcut or with notifications disabled reports 2.
+        $reason = $result.GetAwaiter().GetResult().Trim()
+        if ($child.ExitCode -eq 2 -and $reason -notmatch '\A(NoApp|Disabled[A-Za-z]+)\z') {
+            throw 'An unknown setting blocked notification preparation.'
+        }
         if ($child.ExitCode -notin 0, 2) { throw 'Windows could not prepare the notification.' }
         $checks++
     }
@@ -136,6 +145,13 @@ $config.Setup.LocalTarget = 'PC'
 Assert-Guard Unavailable 'A live configuration lost its process list'
 $guard.Enabled = $false
 Assert-Guard Ready 'A live operator explicitly disabled the process guard'
+$config.Telegram.Mode = 'Sandbox'
+$guard.Enabled = $true
+Assert-Guard Ready 'An empty list is valid in a PC sandbox'
+$config.Telegram.Mode = 'Live'
+$config.Setup.LocalTarget = 'Service'
+Assert-Guard Ready 'An empty list cannot block the posting service'
+$config.Setup.LocalTarget = 'PC'
 $config.Telegram.Mode = 'Sandbox'
 
 $guard.Enabled = $false

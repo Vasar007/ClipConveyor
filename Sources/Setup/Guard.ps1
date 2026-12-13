@@ -195,12 +195,12 @@ function Get-ClipToastStartInfo {
     $command = @'
 $ErrorActionPreference = 'Stop'
 $app = Get-StartApps | Where-Object { $_.AppID -like '*\WindowsPowerShell\v1.0\powershell.exe' } | Select-Object -First 1
-if (-not $app) { exit 2 }
+if (-not $app) { 'NoApp'; exit 2 }
 $manager = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 $notifier = $manager::CreateToastNotifier($app.AppID)
 # Windows can return no setting before the first notification.
 $setting = $notifier.Setting
-if ($null -ne $setting -and $setting -ne 'Enabled') { exit 2 }
+if ($null -ne $setting -and $setting -ne 'Enabled') { [string]$setting; exit 2 }
 $xml = $manager::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
 $text = $xml.GetElementsByTagName('text')
 $text.Item(0).InnerText = 'ClipConveyor'

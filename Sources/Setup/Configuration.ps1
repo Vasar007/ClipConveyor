@@ -154,15 +154,28 @@ function Test-ClipUnderPath {
 function Get-ClipStateFolder {
     param([System.Collections.IDictionary] $Config)
 
+    $work = $Config.Setup.Paths.Work
     foreach ($area in 'Setup', 'Media', 'Judge', 'Recordings', 'Pipeline', 'Telegram') {
-        [IO.Path]::Combine($Config.Setup.Paths.Work, $area)
+        [IO.Path]::Combine($work, $area)
     }
-    if ($Config['Telegram'] -and $Config.Telegram['ServiceWork']) {
-        $service = $Config.Telegram.ServiceWork
-        if ($service -isnot [string]) { throw 'Use an absolute folder for Telegram.ServiceWork.' }
-        $service
-        [IO.Path]::Combine($service, 'Telegram')
+
+    $telegram = $Config['Telegram'] ?? @{}
+    $live = $telegram['Mode'] -eq 'Live'
+    $mode = if ($live) { 'Live' } else { 'Sandbox' }
+    if ($Config.Setup.LocalTarget -eq 'PC') {
+        [IO.Path]::Combine($work, 'Telegram', $mode, 'PC')
+        if ($live -and $Config.Setup.Preset -eq 'Split') { return }
     }
+
+    # The sandbox can keep the service and bot on a separate shared volume.
+    if (-not $live -and $telegram['ServiceWork']) {
+        $work = $telegram.ServiceWork
+        if ($work -isnot [string]) { throw 'Use an absolute folder for Telegram.ServiceWork.' }
+        $work
+    }
+    $state = [IO.Path]::Combine($work, 'Telegram', $mode)
+    [IO.Path]::Combine($state, 'Service', 'Stock')
+    if (-not $live) { [IO.Path]::Combine($state, 'Bot') }
 }
 
 function Assert-ClipPathLayout {
@@ -186,11 +199,19 @@ function Assert-ClipPathLayout {
             }
         }
     }
-    if ($ExportPath -and $paths.GoldManifest -and
-        [IO.Path]::GetRelativePath($ExportPath, $paths.GoldManifest) -eq '.') {
+    if ($ExportPath -and $paths.GoldManifest -and (Test-ClipUnderPath $ExportPath $paths.GoldManifest)) {
         throw 'Use a separate file for the export and the protection manifest.'
     }
-    $destinations = @($folders.psbase.Values) + @(Get-ClipStateFolder $Config)
+    # An offline archive must not become available because setup made a child.
+    $managed = @(Get-ClipStateFolder $Config)
+    if ($paths.Archive) {
+        foreach ($child in @($paths.Work, $paths.Taste, $paths.Quarantine) + $managed) {
+            if ($child -and (Test-ClipUnderPath $paths.Archive $child)) {
+                throw 'Keep work and data folders outside the archive.'
+            }
+        }
+    }
+    $destinations = @($folders.psbase.Values) + $managed
     foreach ($folder in $destinations) {
         if (($paths.GoldManifest -and (Test-ClipUnderPath $paths.GoldManifest $folder)) -or
             ($ExportPath -and (Test-ClipUnderPath $ExportPath $folder))) {
