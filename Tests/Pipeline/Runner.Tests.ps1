@@ -97,4 +97,40 @@ finally {
     Clear-RunFixture $case
 }
 
+foreach ($layout in 'PCOnly', 'Split', 'Service') {
+    $case = New-RunFixture -Service:($layout -eq 'Service')
+    try {
+        $config = $case.Config
+        $privateFile = Join-Path $case.Root.FullName 'sender.json'
+        if ($layout -eq 'PCOnly') {
+            $config.Setup.Preset = 'PCOnly'
+            $config.Setup.StageMap = @{ Poller = 'PC'; Post = 'PC' }
+        }
+        # Only the test modules see this mode. They check command resolution without reading a secret.
+        $config.Telegram.Mode = 'Live'
+        $config.Test.CheckSender = $true
+        [IO.File]::WriteAllText($privateFile, (ConvertTo-Json $config -Depth 8))
+        $role = $config.Setup.LocalTarget
+        $output = & "$PSHOME/pwsh" -NoLogo -NoProfile -NonInteractive -Command {
+            param($entry, $settings, $target)
+            $ErrorActionPreference = 'Stop'
+            function Get-ClipBotToken { throw 'Ambient command selected.' }
+            $prior = (Get-Command Get-ClipBotToken).ScriptBlock
+            foreach ($pass in 1, 2) {
+                $result = & $entry -ConfigPath $settings -Role $target
+                if ($result.Status -ne 'Complete' -or (Get-Command Get-ClipBotToken).ScriptBlock -ne $prior) {
+                    throw "Call $pass changed the caller or failed."
+                }
+            }
+            'Local sender passed.'
+        } -Args $case.Script, $privateFile, $role 2>&1
+        if ($LASTEXITCODE -or "$output" -notmatch 'Local sender passed') {
+            throw "Repeated $layout script calls must see the sibling command without replacing the caller."
+        }
+        $fresh = Invoke-TestCommand @('-Role', $role)
+        if ($fresh -notmatch 'Complete') { throw "The $layout file command must use the sibling module." }
+    }
+    finally { Clear-RunFixture $case }
+}
+
 Write-Output 'Runner tests passed.'

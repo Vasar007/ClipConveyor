@@ -222,6 +222,16 @@ foreach ($action in 'Archive', 'Quarantine') {
             $raw.Candidates[0].Decision = $remote.Candidates[0].Decision = 'Drop'
             $remote.Candidates[0].Actor = 'Owner'
             $null = Save-ClipRecord -Config $case.Config -Record $raw
+            $case.Config.Setup.Paths.Archive = Join-Path $case.Root.FullName 'offline'
+            $next = Add-RunInput $case 'next'
+            $test.ArchiveOffline = $true
+            $offline = Invoke-RunFixture $case
+            if ($offline.Reason -ne 'ArchiveUnavailable' -or $offline.Pending -ne 1 -or
+                $test.Calls.Contains('Import') -or $test.Calls.Contains('Move')) {
+                throw 'An interrupted archive transfer must stop intake while the destination is missing.'
+            }
+            $test.ArchiveOffline = $false
+            $test.JudgeStatus = 'NothingFound'
         }
         else {
             $null = Save-ClipRecord -Config $case.Config -Record $raw
@@ -237,9 +247,14 @@ foreach ($action in 'Archive', 'Quarantine') {
         }
         $resumed = Invoke-RunFixture $case
         $expected = if ($action -eq 'Archive') { 'Archived' } else { 'Quarantined' }
+        $original = Get-ClipRecord -Config $case.Config -Id $raw.Id
         if ($resumed.Status -ne 'Complete' -or $resumed.Pending -or @($test.Calls -eq 'Move').Count -ne 1 -or
-            $test.Calls.Contains('Expire') -or (Read-RunRecord $case).Status -ne $expected) {
+            $test.Calls.Contains('Expire') -or $original.Status -ne $expected) {
             throw "Matching decisions must allow one saved $action transfer."
+        }
+        if ($action -eq 'Archive') {
+            $later = Read-RunRecord $case | Where-Object SourcePath -EQ $next
+            if ($later.Status -ne 'NothingFound') { throw 'The retry must also release new intake.' }
         }
     }
     finally { Clear-RunFixture $case }

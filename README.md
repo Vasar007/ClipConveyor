@@ -32,6 +32,10 @@ It leaves the files under `Root` for inspection.
 After inspection, remove only that generated folder.
 To try the PC alone, omit `-Split`.
 
+If the table shortens long paths, use the [PowerShell example](Docs/Pipeline.md#try-the-two-roles)
+to save the result of a new run in `$demo`. Enter `$demo.SharePath` and
+`$demo.TrimPath` separately to see the full paths.
+
 ## Set up your own run
 
 1. Read the [runner guide](Docs/Pipeline.md). Start with copies in a new
@@ -46,7 +50,8 @@ To try the PC alone, omit `-Split`.
    If the IDs are unclear, stop before any send or schedule.
    Use the [Telegram guide](Docs/Telegram.md) before you start any schedule.
 5. [Preview the run](Docs/Pipeline.md#preview-and-run) and test one copy.
-   Start with an empty allow list. Configure the process guard first.
+   For the first live run, start with an empty allow list.
+   Configure the process guard first.
    An enabled empty process list fails a live PC run.
    In split mode, run the service and then the PC after each tap or reply.
    At the next slot, run the poster twice and look for one post.

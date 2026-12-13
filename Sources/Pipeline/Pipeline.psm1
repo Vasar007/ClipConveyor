@@ -176,17 +176,42 @@ function Invoke-ClipRun {
     $config = $Run.Config
     $role = $Run.Report.Role
     if ($role -eq 'Service' -or $config.Setup.Preset -eq 'PCOnly') {
-        $service = Invoke-ClipStep $Run Service { Invoke-ClipTelegramService -Config $config }
+        $options = @{ Config = $config }
+        if ($role -eq 'Service') {
+            $options.SaveEvents = {
+                param($events)
+                $ErrorActionPreference = 'Stop'
+                Write-ClipTapUsage -Config $Run.Config -Role Service -Events $events
+            }
+        }
+        $service = Invoke-ClipStep $Run Service { Invoke-ClipTelegramService @options }
         if ($service.Status -ne 'Complete') { throw 'The service did not complete its run.' }
         $Run.Report.Posted = [int][bool]$service.Posted
-        if ($role -eq 'Service') {
-            Write-ClipTapUsage -Config $config -Role $role -Events $service.Events
-            return
-        }
+        if ($role -eq 'Service') { return }
     }
 
     $snapshot = Receive-ClipSnapshot $Run
     Invoke-ClipComputer $Run $snapshot
+}
+
+function Test-ClipPendingRecord {
+    param([IDictionary] $Run, [IDictionary] $Raw)
+
+    if ($Raw.Status -eq 'Trimmed') { return $false }
+    if ($Raw.Status -in 'Imported', 'Importing', 'AwaitingProcess', 'OverBudget', 'Judging', 'Ready' -or
+        $Raw['Transfer'] -or $Raw['RecycleHold'] -or $Run.PendingCleanup.Contains($Raw.Id) -or
+        ($Raw.RawDecision -in 'Remove', 'Archive' -and
+            $Raw.Status -notin 'Archived', 'Quarantined', 'Recycled')) {
+        return $true
+    }
+    foreach ($candidate in $Raw.Candidates) {
+        if ($candidate.Decision -eq 'Pending' -or $Run.PendingStock.Contains("$($Raw.Id)/$($candidate.Id)") -or
+            ($candidate.Decision -in 'Drop', 'Expired' -and $candidate.SharePath) -or
+            ($candidate.Decision -eq 'Post' -and !$candidate['QueueStatus'] -and $Raw['Flow'] -eq 'Review')) {
+            return $true
+        }
+    }
+    return $false
 }
 
 function Get-ClipPendingCount {
@@ -195,24 +220,17 @@ function Get-ClipPendingCount {
     if ($Run.Report.Role -eq 'PC' -and !$Run.RegisterReady) { return $null }
     $count = $Run.Report.Pending
     if (!$Run['Records']) { return $count }
+    # A guard stop prevents a fingerprint read. Use only the path and size from discovery.
+    $blocked = $Run['BlockedSource']
     foreach ($raw in $Run.Records.Values) {
-        if ($raw.Status -eq 'Trimmed') { continue }
-        if ($raw.Status -in 'Imported', 'Importing', 'AwaitingProcess', 'OverBudget', 'Judging', 'Ready' -or
-            $raw['Transfer'] -or $raw['RecycleHold'] -or
-            ($raw.RawDecision -in 'Remove', 'Archive' -and
-                $raw.Status -notin 'Archived', 'Quarantined', 'Recycled')) {
-            $count++
-            continue
-        }
-        foreach ($candidate in $raw.Candidates) {
-            if ($candidate.Decision -eq 'Pending' -or $Run.PendingStock.Contains("$($raw.Id)/$($candidate.Id)") -or
-                ($candidate.Decision -in 'Drop', 'Expired' -and $candidate.SharePath) -or
-                ($candidate.Decision -eq 'Post' -and !$candidate['QueueStatus'] -and $raw['Flow'] -eq 'Review')) {
-                $count++
-                break
-            }
+        if (!(Test-ClipPendingRecord $Run $raw)) { continue }
+        $count++
+        if ($blocked -and $blocked.Size -eq $raw.Size -and
+            (Test-ClipScope @{ Scope = @{ File = $blocked.Path } } $raw)) {
+            $blocked = $null
         }
     }
+    if ($blocked) { $count++ }
     return $count
 }
 
@@ -268,6 +286,14 @@ function Complete-ClipRun {
     param([IDictionary] $Run, [double] $Seconds)
 
     $result = $Run.Report
+    if ($Run.ArchiveFailures) {
+        $result.Failed += $Run.ArchiveFailures
+        if ($result.Status -ne 'Failed' -and $result.Reason -notin 'Disk', 'OverBudget') {
+            $result.Step = 'Cleanup'
+            $result.Reason = 'ArchiveUnavailable'
+        }
+        $result.Status = 'Failed'
+    }
     if ($result.Status -eq 'Failed' -or $result.Reason -in 'Disk', 'OverBudget') {
         Send-ClipRunAlert $Run
     }
@@ -345,8 +371,12 @@ function Invoke-ClipPipeline {
         return $result
     }
 
-    Import-Module "$PSScriptRoot/../Setup/Setup.psm1" -Scope Local
-    Import-Module "$PSScriptRoot/../Telegram/Telegram.psm1" -Scope Local
+    $setup = Import-Module "$PSScriptRoot/../Setup/Setup.psm1" -Scope Local -PassThru
+    $telegram = Import-Module "$PSScriptRoot/../Telegram/Telegram.psm1" -Scope Local -PassThru
+    if ($Config.Telegram.Mode -eq 'Live') {
+        # A script caller can keep Setup private. Bind its trusted command in the sender's own scope.
+        . $telegram { Import-Module -ModuleInfo $args[0] -Function Get-ClipBotToken -Scope Local -ErrorAction Stop } $setup
+    }
     $root = Get-ClipUsageFolder $Config
     $lockPath = Join-Path $root 'run.lock'
     Assert-ClipLocalPath $lockPath
@@ -364,6 +394,8 @@ function Invoke-ClipPipeline {
         Root = $root
         Scope = $scope
         PendingStock = [Collections.Generic.HashSet[string]]::new()
+        PendingCleanup = [Collections.Generic.HashSet[string]]::new()
+        ArchiveFailures = 0
         Flow = 'Review'
         Report = $result
         Stop = $false

@@ -2,7 +2,7 @@ using namespace System.IO
 
 function New-RunFixture {
     [CmdletBinding(SupportsShouldProcess)]
-    param([switch] $Service)
+    param([switch] $Service, [ValidateSet('Telegram', 'Recordings')] [string] $RealModule)
 
     if (!$PSCmdlet.ShouldProcess('Temporary folder', 'Create the test checkout')) { return }
     $base = [Directory]::CreateTempSubdirectory('clip-run-')
@@ -13,6 +13,10 @@ function New-RunFixture {
     $areas = @('Setup', 'Telegram')
     if (!$Service) { $areas += 'Media', 'Judge', 'Recordings' }
     foreach ($name in $areas) {
+        if ($name -eq $RealModule) {
+            Copy-Item -LiteralPath "$PSScriptRoot/../../Sources/$name" -Destination $sources -Recurse
+            continue
+        }
         $null = [Directory]::CreateDirectory("$sources/$name")
         Copy-Item -LiteralPath "$PSScriptRoot/Doubles/$name.psm1" -Destination "$sources/$name/"
     }
@@ -42,6 +46,10 @@ function New-RunFixture {
                 StockFull = $false; Events = @()
             }
         }
+    }
+    if ($RealModule) {
+        $config[$RealModule] = Get-Content -LiteralPath "$sources/$RealModule/Defaults.json" -Raw |
+            ConvertFrom-Json -AsHashtable
     }
     return @{ Root = $base; Config = $config; Script = "$checkout/Invoke-ClipConveyor.ps1" }
 }

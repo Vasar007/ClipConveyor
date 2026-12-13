@@ -28,6 +28,9 @@ function Merge-ClipFolderMap {
                 throw 'A folder decision needs one safe name.'
             }
         }
+        $accepted += @{ Folder = $folder; Game = $game; Decision = $row.Decision }
+        # A past Take cannot override a newer exclusion in the private file.
+        if ($row.Decision -eq 'Take' -and $settings.Skip -contains $folder) { continue }
         $settings.Allow = @($settings.Allow | Where-Object { $_ -ne $folder })
         $settings.Skip = @($settings.Skip | Where-Object { $_ -ne $folder })
         if ($row.Decision -eq 'Take') {
@@ -37,7 +40,6 @@ function Merge-ClipFolderMap {
         }
         elseif ($row.Decision -eq 'Skip') { $settings.Skip += $folder }
         else { throw 'Unknown recorder folder decision.' }
-        $accepted += @{ Folder = $folder; Game = $game; Decision = $row.Decision }
     }
     if (!$Preview) { Write-ClipState (Join-Path $Run.Root 'folders.json') $accepted }
 }
@@ -98,6 +100,7 @@ function Read-ClipRegister {
 function Request-ClipPermission {
     param([IDictionary] $Run, [IDictionary] $Raw)
 
+    $changed = !$Raw.Duration
     if (!$Raw.Duration) {
         $info = Invoke-ClipStep $Run Probe {
             Assert-ClipRecording $Run $Raw
@@ -106,20 +109,40 @@ function Request-ClipPermission {
             return $probe
         } $Raw
         $Raw.Duration = $info.Duration
-        $null = Save-ClipRecord -Config $Run.Config -Record $Raw
     }
 
     $decision = $Run.Long[$Raw.Id]
-    if (!$decision) {
+    if (!$Raw['ProcessLongSeconds'] -and $Raw.Duration -gt $Run.Config.Telegram.LongSeconds) {
+        $Raw.ProcessLongSeconds = $Run.Config.Telegram.LongSeconds
+        $changed = $true
+    }
+    if ($changed) { $null = Save-ClipRecord -Config $Run.Config -Record $Raw }
+
+    if (!$decision -or $decision -eq 'Pending') {
+        # The service saves Pending before delivery. Only the sender knows whether to retry.
+        $request = $Run.Config
+        if ($Raw['ProcessLongSeconds']) {
+            $request = @{} + $Run.Config
+            $request.Telegram = @{} + $Run.Config.Telegram
+            $request.Telegram.LongSeconds = $Raw.ProcessLongSeconds
+        }
+        elseif ($decision -eq 'Pending' -or $Raw.Status -eq 'AwaitingProcess') {
+            $Run.Report.Reason = 'DecisionUnavailable'
+            throw 'The original length limit is missing from this pending approval.'
+        }
         $gate = Invoke-ClipStep $Run Process {
-            Request-ClipProcess -Raw $Raw -Config $Run.Config -CostUsd $Run.Config.Judge.MaxBudgetUsd
+            Request-ClipProcess -Raw $Raw -Config $request -CostUsd $Run.Config.Judge.MaxBudgetUsd
         } $Raw
         if ($gate.Id -cne $Raw.Id) { throw 'The permission belongs to another recording.' }
         $decision = $gate.Decision
     }
     switch ($decision) {
         'Process' { return $true }
-        'Pending' { $Raw.Status = 'AwaitingProcess' }
+        'Pending' {
+            if (!$gate['MessageId']) { throw 'The length question has no delivery receipt.' }
+            $Raw.Status = 'AwaitingProcess'
+            $Raw.ProcessMessageId = $gate.MessageId
+        }
         'Skip' { $Raw.Status = 'Skipped' }
         default { throw 'The recording needs a valid decision.' }
     }
@@ -147,7 +170,9 @@ function Invoke-ClipDetection {
     if (!$today -and $options.DailyGameLimit -and $Run.Daily[$Raw.Game] -ge $options.DailyGameLimit) {
         return
     }
-    if ($Raw.Status -eq 'AwaitingProcess' -and $Run.Long[$Raw.Id] -eq 'Pending') { return }
+    if ($Raw['ProcessMessageId'] -and $Raw.Status -eq 'AwaitingProcess' -and $Run.Long[$Raw.Id] -eq 'Pending') {
+        return
+    }
     if (!(Test-ClipAllowance $Run $Raw.Id)) { return }
     if (!(Test-ClipCapacity $Run $Raw)) { return }
     if (!(Request-ClipPermission $Run $Raw)) { return }
@@ -336,17 +361,17 @@ function Invoke-ClipComputer {
     if ($Run.Stop) { return }
 
     $files = @(Invoke-ClipStep $Run Scan { Find-ClipRecording -Config $config @scope })
+    $Run.Report.Pending += @($files | Where-Object Status -EQ Approval).Count
     foreach ($recording in $files) {
         if ($recording.Status -eq 'Approval') {
             $null = Invoke-ClipStep $Run Folder {
                 Request-ClipFolder -Config $config -Folder $recording.Folder
             }
-            $Run.Report.Pending++
             continue
         }
         if ($recording.Status -ne 'Ready') { continue }
         if (!(Test-ClipCapacity $Run)) {
-            $Run.Report.Pending++
+            $Run.BlockedSource = $recording
             return
         }
         $id = Get-ClipFingerprint -Config $config -Path $recording.Path
@@ -356,12 +381,15 @@ function Invoke-ClipComputer {
             $Run.Report.Pending++
             continue
         }
+        # Intake can save a transfer and then fail before returning the record.
+        $Run.Report.Pending++
         Show-ClipStart $Run $recording
         $imported = Invoke-ClipStep $Run Intake {
             $mode = if ($Run.Flow -eq 'Review') { $config.Recordings.IntakeMode } else { 'Copy' }
             Import-ClipRecording -Recording $recording -Config $config -Mode $mode
         } $recording
-        if ($imported.Status -in 'Busy', 'Protected') { $Run.Report.Pending++ }
+        if ($imported.Status -in 'Busy', 'Protected') { continue }
+        $Run.Report.Pending--
         if ($imported.Status -ne 'Imported') { continue }
         $raw = $imported.Record
         $Run.Records[$raw.Id] = $raw

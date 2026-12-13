@@ -1,3 +1,7 @@
+function Get-ClipBotToken {
+    throw 'The lookup test must not request a credential.'
+}
+
 function Get-ClipConfiguration {
     param($ConfigPath)
 

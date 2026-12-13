@@ -179,6 +179,7 @@ function Invoke-ClipDisposition {
     $preview = Invoke-ClipCleanup -Config $config -Id $Raw.Id -DryRun
     if ($preview.Status -in 'Skipped', 'Protected', 'Pending') { return }
     if ($preview.Status -notin 'Planned', 'Unverified', 'Unavailable') { throw 'Unknown cleanup plan.' }
+    $null = $Run.PendingCleanup.Add($Raw.Id)
 
     $callbacks = @{
         VerifyOutput = {
@@ -223,15 +224,27 @@ function Invoke-ClipDisposition {
         return
     }
     if ($action.Status -in 'Unavailable', 'Unverified') {
+        $reason = 'RecordingUnavailable'
+        $archive = $config.Setup.Paths['Archive']
+        if ($action.Status -eq 'Unverified') { $reason = 'OutputUnverified' }
+        elseif (($action['Action'] -eq 'Archive' -or $Raw.RawDecision -eq 'Archive') -and
+            ![IO.Directory]::Exists($archive) -and [IO.File]::Exists($Raw.Path)) {
+            Assert-ClipRecording $Run $Raw
+            # Only a known destination outage can wait until after other recordings.
+            if ($archive -and !$Raw['Transfer']) {
+                $Run.ArchiveFailures++
+                return
+            }
+            $reason = 'ArchiveUnavailable'
+        }
         $Run.Report.Status = 'Failed'
         $Run.Report.Failed++
         $Run.Report.Step = 'Cleanup'
-        $Run.Report.Reason = if ($action.Status -eq 'Unverified') { 'OutputUnverified' }
-            elseif ($Raw.RawDecision -eq 'Archive' -or $action['Action'] -eq 'Archive') { 'ArchiveUnavailable' }
-            else { 'RecordingUnavailable' }
+        $Run.Report.Reason = $reason
         $Run.Stop = $true
         return
     }
+    if ($action.Status -ne 'Pending') { $null = $Run.PendingCleanup.Remove($Raw.Id) }
     if ($action['Record']) {
         $current = $action.Record
         $Run.Records[$Raw.Id] = $current

@@ -1,6 +1,16 @@
+function Assert-TestSender {
+    param($Config)
+
+    if (!$Config.Test.CheckSender) { return }
+    $module = (Get-Command Get-ClipBotToken -ErrorAction Stop).Module
+    $expected = [IO.Path]::GetFullPath("$PSScriptRoot/../Setup/Setup.psm1")
+    if ($module.Path -ne $expected) { throw 'The sender did not resolve its sibling module.' }
+}
+
 function Sync-ClipTelegram {
     param($Config)
 
+    Assert-TestSender $Config
     $Config.Test.Calls.Add('Sync')
     if ($Config.Test.Crash -eq 'Sync') { throw 'Private transport error.' }
     return $Config.Test.Snapshot
@@ -18,7 +28,7 @@ function Request-ClipProcess {
 
     if ($Raw.Duration -le $Config.Telegram.LongSeconds) { return @{ Decision = 'Process'; Id = $Raw.Id } }
     $Config.Test.Calls.Add("Long $CostUsd")
-    return @{ Decision = 'Pending'; Id = $Raw.Id }
+    return @{ Decision = 'Pending'; Id = $Raw.Id; MessageId = $Config.Test.Calls.Count }
 }
 
 function Send-ClipReview {
@@ -61,9 +71,11 @@ function Close-ClipReview {
 }
 
 function Invoke-ClipTelegramService {
-    param($Config)
+    param($Config, [scriptblock] $SaveEvents)
 
+    Assert-TestSender $Config
     $Config.Test.Calls.Add('Poll')
+    if ($SaveEvents -and $Config.Test.Snapshot.Events.Count) { $null = & $SaveEvents $Config.Test.Snapshot.Events }
     return @{ Status = 'Complete'; Posted = 1; Events = $Config.Test.Snapshot.Events }
 }
 

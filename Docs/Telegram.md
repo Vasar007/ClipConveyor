@@ -128,10 +128,14 @@ The service needs a work folder and bot access. It needs no media tools.
 
 ### First live trial
 
-Use one generated recording and a future posting slot.
+Start with one generated recording and a future posting slot.
 The owner must first agree to the real post. Use the
 [runner commands](../README.md) with the private file for each host.
 Before scheduling, run the roles by hand after every tap or reply.
+
+For the tag test, put `Comment` first in `Telegram.TagOrder` on both hosts.
+Keep `Telegram.TagEnabled.Comment` on and `Telegram.MaxTags` above zero.
+Otherwise, earlier [tags](#tags) can fill the list before the reply.
 
 | Layout | After each tap or reply | At the posting slot |
 | --- | --- | --- |
@@ -140,7 +144,10 @@ Before scheduling, run the roles by hand after every tap or reply.
 
 1. Start the PC role. For a new folder, tap Take and run the roles
    in the order above. Repeat after any Process tap.
-2. Reply to the review video with `#trial`. Run the roles again.
+2. If the [record](Recordings.md#import-and-resume) shows `NothingFound`,
+   repeat step 1 with a copy of a different recording.
+   After a review arrives, reply to the video with `#trial`.
+   Run the roles again.
 3. Tap Post. Run the roles again so the PC can trim and queue the clip.
 4. On the PC, reload both modules and the updated configuration.
    Make sure that the expected clip appears in the queue.
@@ -152,8 +159,9 @@ Before scheduling, run the roles by hand after every tap or reply.
 
 5. Only in `Split`, after the queue contains the clip, turn off the PC.
    In `PCOnly`, keep it on. At the slot, run the role in the last column.
-6. Make sure that one clip appears with the tag and caption.
+6. Make sure that one clip appears with `#trial` and the caption.
    Repeat the same role in that slot. Expect no second post.
+   Restore your usual tag order after the test.
 
 Include a silent MP4 in a live trial. Inspect the video receipt before use.
 After a successful trial, schedule regular polling. A one-minute
@@ -274,15 +282,21 @@ It asks for the edit after `NotSent` and discards the tap after `Sent`.
    $pending.Pending
    ```
 
-2. Match the item to the actual chat or channel. Keep `$key` from that
-   item. For a review without a receipt, tap its button and run the service.
+2. Match the item to the actual chat or channel. Set `$key` to its `Key`.
+   For a review without a receipt, tap only the action you want.
+   Run the service. The tap still counts as a decision.
    The service can show the corresponding `MessageId` and `FileId` under
    `Unbound`. Match the key and inspect the message before acting.
+   Prepare the same arguments for either outcome.
+
+   ```powershell
+   $send = @{ Config = $config; Role = $role; Key = $key }
+   ```
+
 3. If Telegram delivered it, supply the observed message ID.
    For a review, also supply `-FileId` with the video ID.
 
    ```powershell
-   $send = @{ Config = $config; Role = $role; Key = $key }
    Resolve-ClipTelegramSend @send -Outcome Sent -MessageId $messageId
    ```
 
@@ -313,6 +327,10 @@ as a `DateTimeOffset` for reproducible trials.
    It returns `Posted` and new `Events`. The PC receives all events on
    sync. Record each event ID once in each local log.
    Fields are `Id`, `Game`, `Time`, `Kind`, `DelaySeconds` and `LengthSeconds`.
+   The runner passes a trusted `-SaveEvents` callback on the service.
+   It receives one batch before the service marks the taps as reported.
+   If the write fails, the next poll retries the batch.
+   The log skips IDs that it already holds.
 5. On a failure, call `Send-ClipFailure -RunId -Role -Reason`.
    Use one opaque run ID. The allowed reasons are `Disk`, `OverBudget`,
    `ArchiveUnavailable` and `Failed`. Never pass an exception or a path.

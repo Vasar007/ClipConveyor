@@ -173,8 +173,8 @@ $file = $demo.ConfigPath
 The runner preview reads the local input scope and the last folder decisions.
 It cannot see new taps. Its count covers the inputs in `Inputs`.
 Inspect `Registered` for saved files and possible cleanup actions.
-The active job still needs current decisions before a move.
-It writes no state, sends no messages and starts no judge or media tool.
+The preview writes no state, sends no messages and starts no judge or media tool.
+An active job needs current decisions before a move.
 Use `-File` with an absolute recorder path or `-Folder` with one recorder
 subfolder name or its absolute path. A file selection also matches the
 saved source path after a move.
@@ -196,8 +196,11 @@ For the split demo, repeat the normal passes with these commands.
 ```
 
 The PC reads the latest decisions before work. Take admits a folder.
+An entry in `Recordings.Skip` blocks new intake and repair even after Take.
 A long file waits for Process or Skip. The prompt uses the judge cap as
 an estimate. The last response can take the cost over the cap.
+An open question keeps its original length limit across retries.
+Changing the limit cannot approve a pending recording.
 The duration includes a delay before the first video frame.
 The runner keeps the measured seconds without rounding.
 The PC tests the guard before each recording and encode.
@@ -216,8 +219,11 @@ on the service before a retention move.
 
 ## Choose cuts by hand
 
-Use a fresh sandbox and copies for this trial. Set `Pipeline.ManualReview`
-to `true` and start with an empty `ApprovedIds` array. Run the PC once.
+Use a fresh sandbox and a saved judge answer with at least one candidate.
+Put a short copy in a recorder folder on the `Recordings.Allow` list.
+The [example](../Examples/ClipConveyor.example.json) allows `Demo`.
+Set `Pipeline.ManualReview` to `true` and start with an empty `ApprovedIds` array.
+Run the PC once.
 Inspect the shares and list their IDs in a private terminal.
 
 ```powershell
@@ -300,8 +306,9 @@ Use the local file on each host. Run the service command only in `Split`.
 2. In `Split`, after every tap or reply, run the service and then the PC.
    In `PCOnly`, run the PC after every tap or reply.
 3. If the bot asks about the length, tap Process. Repeat the passes.
-4. Review the share. Tap Post and repeat the passes.
-   Inspect the trim and the queue.
+4. If `Get-ClipRecord` shows `NothingFound`, use a copy of a different recording.
+   After a review arrives, follow the [live trial](Telegram.md#first-live-trial)
+   to test a reply and an approved Post. Inspect the trim and the queue.
 5. At the next slot, run the service manually. In `PCOnly`, run the PC.
    Repeat the same command in the same slot.
    Make sure that only one post appears in the private channel.
@@ -322,10 +329,13 @@ Each active run writes `Pipeline/last-run.json` under the work folder.
 `Processed` counts detection attempts. A guard stop before the model
 keeps the previous state and adds no attempt. `Pending` counts known recordings
 that still need a decision or work, once per recording. This includes
-missing stock transfers. Each unknown folder adds one.
+interrupted intake, planned retention moves and missing stock transfers.
+Each unknown folder adds one.
 An optional raw decision alone adds nothing. Each file or folder run
 reports its own count. The usage summary keeps the last full count.
 A guard stop can leave more input outside the current scan.
+During a pause, the count matches a recorder copy by path and size.
+The next free pass reads the fingerprint.
 
 Monthly `Pipeline/usage-yyyy-MM.jsonl` files hold one JSON object per step.
 The report groups costs by day and recording. It also gives step times,
@@ -356,8 +366,8 @@ $report.Games[$key]
 | `RecordingChanged` | Compare the library file with the registered source. Restore the original before you repeat the probe. |
 | `OverBudget` | Inspect the [judge budget](Judge.md). The next day permits another attempt. Use `-File` for a deliberate earlier retry. |
 | `Failed` | Read `Step`, `Reason` and `Alert` in the local report. The command exits with an error. |
-| `ArchiveUnavailable` | Restore the archive connection and rerun the PC. Keep the source in place. |
-| `IntakeUnverified` | Inspect the pending transfer in the register. Locate both expected paths and restore the missing source from a backup. |
+| `ArchiveUnavailable` | Keep the source in place. Check the archive path and restore access. Other inputs can proceed during a known destination outage. |
+| `IntakeUnverified` | Inspect the folder approval and both transfer paths. Preserve changed files. If both copies are missing, restore the original from a backup. |
 | `RecordingUnavailable` | Restore access to the recording. Keep the state until you can locate the file. |
 | `OutputUnverified` | Restore the approved outputs. The PC must prove both files before a move. |
 | `DecisionUnavailable` | Preserve both registers. Restore the matching service decisions and sync again. A conflict stops the batch. |
@@ -368,13 +378,18 @@ Before a saved move can continue, both sides must agree on each clip
 and on the raw decision. For retention, the service must also report expiry.
 Keep the source and any copy in place. Use `-File` for other recordings
 while you compare the PC and service state with your backups.
+If an older pending question lacks the saved length limit, answer it
+or restore the earlier limit before the next PC run.
 
 If a model call stopped in `Judging`, inspect its budget entry first.
 A file run can retry that recording. The runner keeps known charges
 even for a rejected response. An offline retry never starts a model.
 
+If a service run fails, check the channel before you retry a post.
+If the usage log fails, the report can miss a sent post.
 If a send has no receipt, inspect the chat or channel first.
-Use [Telegram recovery](Telegram.md) to resolve the send on its sender.
+A tap during recovery still counts. Tap Post only to approve publication.
+Use [Telegram recovery](Telegram.md#recover-a-send) on the sending host.
 Do not reset the bot state to force a retry. If the alert itself failed,
 the report shows `Alert = Failed`.
 
