@@ -5,7 +5,7 @@ $ErrorActionPreference = 'Stop'
 $version = '1.24.0'
 $expectedHash = 'E86C97D44BB1BC8A1DE35E753B85EA1D938F6F9F881639A181507E079BCA4556'
 
-# The runner removes the files after PowerShell releases the DLLs on Windows.
+# Windows locks loaded DLLs until the process exits. The runner clears RUNNER_TEMP.
 $folder = Join-Path $env:RUNNER_TEMP "PSScriptAnalyzer-$(New-Guid)"
 $null = New-Item -ItemType Directory -Path $folder
 $archive = Join-Path $folder 'PSScriptAnalyzer.zip'

@@ -15,14 +15,19 @@ $probe = {
         Set-Content -LiteralPath $OutFile -Value 'Unexpected bytes'
     }
 
-    function Write-ExtractionMarker {
+    function Expand-TestPackage($DestinationPath) {
         Set-Content -LiteralPath "$TempFolder/extracted" -Value $Case
+        if ($Case -eq 'Analyzer finding') {
+            $manifest = "@{ RootModule = 'PSScriptAnalyzer.psm1'; ModuleVersion = '1.24.0' }"
+            Set-Content -LiteralPath "$DestinationPath/PSScriptAnalyzer.psd1" -Value $manifest
+            $module = 'function Invoke-ScriptAnalyzer { "Synthetic finding" }'
+            Set-Content -LiteralPath "$DestinationPath/PSScriptAnalyzer.psm1" -Value $module
+        }
     }
 
     Set-Alias -Scope Local -Name Invoke-WebRequest -Value Invoke-TestDownload -ErrorAction Stop
-    Set-Alias -Scope Local -Name Expand-Archive -Value Write-ExtractionMarker -ErrorAction Stop
-    if ($Case -eq 'Missing manifest') {
-        # Only this case needs to reach the real module import.
+    Set-Alias -Scope Local -Name Expand-Archive -Value Expand-TestPackage -ErrorAction Stop
+    if ($Case -in 'Missing manifest', 'Analyzer finding') {
         function Get-TestPackageHash {
             @{ Hash = 'E86C97D44BB1BC8A1DE35E753B85EA1D938F6F9F881639A181507E079BCA4556' }
         }
@@ -35,9 +40,10 @@ $probe = {
 function Assert-Rejection($Case, $Reason, $ExpectExtraction) {
     $scratch = [IO.Directory]::CreateTempSubdirectory('analyzer ').FullName
     try {
-        $output = pwsh -NoLogo -NoProfile -NonInteractive -Command $probe -Args $tool, $scratch, $Case 2>&1
+        Set-Content -LiteralPath "$scratch/Probe.ps1" -Value $probe
+        $output = pwsh -NoLogo -NoProfile -NonInteractive -File "$scratch/Probe.ps1" $tool $scratch $Case 2>&1
         if ($LASTEXITCODE -eq 0 -or "$output" -notlike "*$Reason*") {
-            throw "$Case must fail with '$Reason'. Got exit code $LASTEXITCODE. $output"
+            throw "$Case must fail with '$Reason'. Got exit code $LASTEXITCODE."
         }
         if ((Test-Path -LiteralPath "$scratch/extracted") -ne $ExpectExtraction) {
             throw "$Case failed at the wrong step. Expected extraction = $ExpectExtraction."
@@ -51,3 +57,4 @@ function Assert-Rejection($Case, $Reason, $ExpectExtraction) {
 Assert-Rejection 'Download failure' 'The test download failed.' $false
 Assert-Rejection 'Wrong bytes' 'SHA-256' $false
 Assert-Rejection 'Missing manifest' 'PSScriptAnalyzer.psd1' $true
+Assert-Rejection 'Analyzer finding' 'PSScriptAnalyzer reported' $true
