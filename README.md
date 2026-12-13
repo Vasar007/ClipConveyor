@@ -1,23 +1,63 @@
 # ClipConveyor
 
-ClipConveyor is a PowerShell prototype for game highlights. The goal is to
-find moments in a recording, prepare clips for review and schedule only
-approved clips for a private Telegram channel.
+[![CI](https://github.com/Vasar007/ClipConveyor/actions/workflows/ci.yml/badge.svg)](https://github.com/Vasar007/ClipConveyor/actions/workflows/ci.yml)
 
-You can run the repository tests and scan Git history for media files.
-The full workflow from recording to publication is still in development.
+ClipConveyor is a PowerShell prototype for game highlights.
+The PC finds moments in recordings and sends short review copies to a bot.
+Tap Post to keep a full-quality cut and queue a clip for a private channel.
+Tap Drop to discard just the review copy.
+
+Live selection requires a Claude Code login. The judge sends prepared
+still images, numeric audio levels and game guidance to Claude Code.
+It never sends raw audio or the full recording.
+
+## Try it offline
+
+Install PowerShell 7.4 or later and put FFmpeg and ffprobe on your PATH.
+From the root of the checkout, run this command on Windows or Linux.
+
+```powershell
+pwsh -NoLogo -NoProfile -File ./Examples/Invoke-ClipDemo.ps1 -Split
+```
+
+The demo generates a recording. Sandbox mode simulates Telegram only.
+A saved judge answer prevents model calls. The demo needs no account,
+token or scheduler. The PC and the service use
+separate temporary folders on the same machine.
+
+Expect `Posted = 1` in the sandbox. Open `SharePath` and `TrimPath`
+to watch the approved clip. The demo also makes sure that the dropped
+copy is gone and the original has the same SHA-256 hash.
+It leaves the files under `Root` for inspection.
+To try the PC alone, omit `-Split`.
+
+## Set up your own run
+
+1. Read the [runner guide](Docs/Pipeline.md). Start with copies in a new
+   work folder outside Git. Keep the demo separate from live data.
+2. Copy the [example](Examples/ClipConveyor.example.json) to a private
+   `ClipConveyor.local.json` outside Git. Replace the paths. The example
+   needs a saved answer. The [judge guide](Docs/Judge.md) gives its format.
+3. Choose `PCOnly` or `Split` in the [setup guide](Docs/Setup.md).
+   For a split deployment, use one private file on each host.
+4. For live review, [connect the bot](Docs/Pipeline.md#connect-telegram).
+   Only the host that reads updates can discover chat IDs.
+   Use the [Telegram guide](Docs/Telegram.md) before you start any schedule.
+5. [Preview the run](Docs/Pipeline.md#preview-and-run) and test one copy.
+   Only after the trial, enable moves or schedules.
+
+The [recordings guide](Docs/Recordings.md) covers protected originals,
+quarantine and the archive. The [media guide](Docs/Media.md) covers
+codecs, wide frames and output names.
 
 ## Run the tests
 
-On Windows or Linux, install Git and PowerShell 7.4 or later (`pwsh`).
-For media tests, install FFmpeg with `ffprobe`. Make sure that the commands
-are on your `PATH`.
-
-From the root of your clone, run the test suite. You need no recordings or
-credentials.
+Install Git and the tools from [Try it offline](#try-it-offline).
+Run the suite from the root of your clone. It uses synthetic data and
+needs no credentials.
 
 ```powershell
-pwsh -NoProfile -File ./Tools/Test-Project.ps1
+pwsh -NoLogo -NoProfile -File ./Tools/Test-Project.ps1
 ```
 
 The summary counts test files. A successful run reports `Failed: 0` and
@@ -26,15 +66,15 @@ with a nonzero code.
 
 ## Project layout
 
-The project reserves these paths as features take shape. Each area keeps
-its code and tests under the same name.
+Each area keeps its code and tests under the same name.
 
 ```text
 ClipConveyor/
 ├── *.ps1                       Commands for users
-├── Sources/<Area>/             PowerShell code
+├── Sources/<Area>/             PowerShell code and defaults
 ├── Tests/<Area>/               Standalone tests
 ├── Docs/                       Feature guides
+├── Examples/                   Offline demo and sample configuration
 ├── Tools/                      Test runner and Git checks
 └── .claude/skills/clip-judge/  Skill for finding highlights
 ```
