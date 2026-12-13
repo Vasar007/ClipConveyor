@@ -2,6 +2,7 @@
 
 - [Try the two roles](#try-the-two-roles)
 - [Choose a layout](#choose-a-layout)
+- [Test a Linux service offline](#test-a-linux-service-offline)
 - [Prepare a private configuration](#prepare-a-private-configuration)
 - [Preview and run](#preview-and-run)
 - [Choose cuts by hand](#choose-cuts-by-hand)
@@ -71,6 +72,58 @@ For a split installation, use a Windows PC and a Linux service host.
 The service needs PowerShell and its own work folder. It needs no media
 tools or model login. The sandbox can use `Telegram.ServiceWork` to simulate
 the service on the same machine. Live split mode uses SSH from the PC.
+
+## Test a Linux service offline
+
+Use an isolated account or a temporary environment with no network access.
+From the checkout root, start `pwsh -NoLogo -NoProfile`.
+Keep the system temporary folder outside Git.
+The run needs the two root commands and the Setup, Pipeline and Telegram
+folders under `Sources`. It sets no schedule and needs no credentials.
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$root = [IO.Directory]::CreateTempSubdirectory('service-only-').FullName
+$file = Join-Path $root 'Service.local.json'
+$work = Join-Path $root 'State'
+@{
+    Setup = @{
+        Preset = 'Split'
+        LocalTarget = 'Service'
+        Paths = @{ Work = $work }
+        Tools = @{
+            FFmpeg = 'missing-FFmpeg'
+            FFprobe = 'missing-ffprobe'
+            Claude = 'missing-judge'
+            Ssh = 'missing-ssh'
+        }
+    }
+    Telegram = @{ Mode = 'Sandbox' }
+} | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath $file
+
+$plan = & ./Setup-ClipConveyor.ps1 -ConfigPath $file
+$run = @{ ConfigPath = $file; Role = 'Service' }
+$dry = & ./Invoke-ClipConveyor.ps1 @run -DryRun
+if ($plan.Status -ne 'Preview' -or $plan.RequiredTools.Count -or
+    $dry.Status -ne 'DryRun' -or (Test-Path -LiteralPath $work)) {
+    throw 'The preview must need no tools and write no work files.'
+}
+
+$pass = & ./Invoke-ClipConveyor.ps1 @run
+$report = & ./Invoke-ClipConveyor.ps1 @run -Report
+if ($pass.Status -ne 'Complete' -or $pass.Posted -or
+    !$report.StageSeconds.ContainsKey('Service') -or
+    (Test-Path -LiteralPath (Join-Path $work 'Media'))) {
+    throw 'The isolated service failed its first pass.'
+}
+$pass
+$root
+```
+
+Expect `Role = Service`, `Status = Complete` and zero posts.
+The final line gives the new test folder. Inspect `State/Pipeline`
+there. After the trial, remove only that generated folder.
+For a demo with real media tools, use [the two roles](#try-the-two-roles).
 
 ## Prepare a private configuration
 
