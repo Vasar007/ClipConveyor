@@ -29,6 +29,7 @@ Expect `Posted = 1` in the sandbox. Open `SharePath` and `TrimPath`
 to watch the approved clip. The demo also makes sure that the dropped
 copy is gone and the original has the same SHA-256 hash.
 It leaves the files under `Root` for inspection.
+After inspection, remove only that generated folder.
 To try the PC alone, omit `-Split`.
 
 ## Set up your own run
@@ -42,8 +43,13 @@ To try the PC alone, omit `-Split`.
    For a split deployment, use one private file on each host.
 4. For live review, [connect the bot](Docs/Pipeline.md#connect-telegram).
    Only the host that reads updates can discover chat IDs.
+   If the IDs are unclear, stop before any send or schedule.
    Use the [Telegram guide](Docs/Telegram.md) before you start any schedule.
 5. [Preview the run](Docs/Pipeline.md#preview-and-run) and test one copy.
+   Start with an empty allow list. Configure the process guard first.
+   An enabled empty process list fails a live PC run.
+   In split mode, run the service and then the PC after each tap or reply.
+   At the next slot, run the poster twice and look for one post.
    Only after the trial, enable moves or schedules.
 
 The [recordings guide](Docs/Recordings.md) covers protected originals,

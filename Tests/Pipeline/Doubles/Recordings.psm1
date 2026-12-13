@@ -34,6 +34,18 @@ function Save-ClipRecord {
     param($Config, $Record)
 
     if ($PSCmdlet.ShouldProcess('Fixture', 'Save the recording')) {
+        if ($Config.Test.Crash -eq 'SaveAnswer' -and $Record.Status -eq 'Ready') {
+            throw 'Cannot save an answer.'
+        }
+        foreach ($candidate in $Record.Candidates) {
+            if ($Config.Test.Crash -eq 'PublishProof' -and $candidate.ShareHash -and $candidate.ShareStage) {
+                throw 'Cannot save a digest.'
+            }
+            if ($Config.Test.SwapOnDiscard -and $candidate.DiscardPath) {
+                [IO.File]::WriteAllText($candidate.SharePath, 'replacement')
+                $Config.Test.SwapOnDiscard = $false
+            }
+        }
         $store = [Directory]::CreateDirectory((Join-Path $Config.Setup.Paths.Work 'Recordings'))
         $path = Join-Path $store.FullName "$($Record.Id).json"
         [File]::WriteAllText($path, (ConvertTo-Json -InputObject $Record -Depth 10))
@@ -65,13 +77,14 @@ function Repair-ClipIntake {
 function Import-ClipRecording {
     param($Config, $Recording, $Mode)
 
-    if ($Mode -ne 'Copy') { throw 'The test input must stay in the recorder folder.' }
+    if ($Mode -ne 'Copy' -and !$Config.Test.AllowMove) { throw 'The test input must stay in the recorder folder.' }
     $id = Get-ClipFingerprint -Config $Config -Path $Recording.Path
     $existing = Get-ClipRecord -Config $Config -Id $id
     if ($existing) { return @{ Status = 'Duplicate'; Record = $existing } }
     $Config.Test.Calls.Add('Import')
     $path = Join-Path $Config.Setup.Paths.Library "$id.mp4"
-    [File]::Copy($Recording.Path, $path)
+    if ($Mode -eq 'Move') { [File]::Move($Recording.Path, $path) }
+    else { [File]::Copy($Recording.Path, $path) }
     $raw = @{
         Id = $id; Path = $path; SourcePath = $Recording.Path; Game = $Recording.Game
         Size = $Recording.Size; SavedAt = $Recording.SavedAt; Status = 'Imported'; Duration = 0
@@ -98,6 +111,7 @@ function Invoke-ClipCleanup {
         return $state
     }
     if ($DryRun) {
+        if ($test.Protected) { $state.Status = 'Protected'; return $state }
         if ($raw.Status -ne 'Quarantined' -and ($test.Expire -or $raw.RawDecision -in 'Remove', 'Archive')) {
             $state.Status = 'Planned'
         }

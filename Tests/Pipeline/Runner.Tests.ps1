@@ -14,6 +14,7 @@ function Invoke-TestCommand {
 }
 
 $case = New-RunFixture
+$previousModule = $env:CLIP_TEST_MODULE
 try {
     $file = Add-RunInput $case 'one [test]'
     $config = $case.Config
@@ -25,6 +26,12 @@ try {
 
     # There is no caller catch in the child process. The guard must still terminate.
     foreach ($preference in 'Ignore', 'SilentlyContinue') {
+        $env:CLIP_TEST_MODULE = "$($case.Root.FullName)/test checkout/Sources/Pipeline/Pipeline.psm1"
+        $command = 'Import-Module $env:CLIP_TEST_MODULE; Get-ClipUsageReport -Config @{Setup=@{Paths=@{Work="relative"}}} -ErrorAction ' + $preference
+        $invalid = & "$PSHOME/pwsh" -NoLogo -NoProfile -NonInteractive -Command $command 2>&1
+        if ($LASTEXITCODE -eq 0 -or "$invalid" -notmatch 'absolute work path') {
+            throw "A report must reject a relative work path under $preference."
+        }
         $blocked = & "$PSHOME/pwsh" -NoLogo -NoProfile -NonInteractive -Command {
             param($entry, $settings, $action)
             $project = Split-Path -Parent $entry
@@ -85,6 +92,9 @@ try {
         throw 'Live mode must not consume sandbox state.'
     }
 }
-finally { Clear-RunFixture $case }
+finally {
+    $env:CLIP_TEST_MODULE = $previousModule
+    Clear-RunFixture $case
+}
 
 Write-Output 'Runner tests passed.'

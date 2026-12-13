@@ -16,7 +16,7 @@ try {
     $configuration = Get-ClipConfiguration -ConfigPath $ConfigPath
 }
 catch {
-    throw 'Cannot load the private configuration. Use an absolute path and valid JSON.'
+    throw 'Cannot load the private configuration. Run the Setup-ClipConveyor.ps1 preview to inspect the file and layout.'
 }
 if ($Report) {
     Get-ClipUsageReport -Config $configuration

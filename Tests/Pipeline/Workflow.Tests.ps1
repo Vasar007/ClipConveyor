@@ -67,7 +67,8 @@ try {
         throw 'The file scope must exclude the earlier recording.'
     }
     $test.Snapshot.Long += @{ Id = $record.Id; Decision = 'Skip' }
-    $skipped = Invoke-RunFixture $case -Folder ([IO.Path]::GetDirectoryName($another))
+    $completedFolder = [IO.Path]::GetDirectoryName($another) + [IO.Path]::DirectorySeparatorChar
+    $skipped = Invoke-RunFixture $case -Folder $completedFolder
     $record = Read-RunRecord $case | Where-Object SourcePath -EQ $another
     if ($skipped.Pending -ne 0 -or $record.Status -ne 'Skipped' -or $test.Calls.Contains('Judge')) {
         throw 'A skipped recording must leave the pending count without judging.'

@@ -166,6 +166,13 @@ try {
         throw 'The report must flag incomplete usage and total known charges only.'
     }
 
+    $writer = [IO.File]::Open($file, 'Open', 'ReadWrite', 'Read')
+    try {
+        $concurrent = Get-ClipUsageReport -Config $config
+        if ($concurrent.IncompleteUsage -ne 2) { throw 'The report missed rows during a concurrent append.' }
+    }
+    finally { $writer.Dispose() }
+
     $target = [IO.Path]::Combine($root.FullName, 'unrelated')
     [IO.File]::WriteAllText($target, "keep`n")
     $linkedWork = [IO.Path]::Combine($root.FullName, 'linked')

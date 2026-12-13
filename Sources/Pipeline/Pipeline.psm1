@@ -31,7 +31,7 @@ function Assert-ClipRun {
         $directory = if ($File) { [Path]::GetDirectoryName([Path]::GetFullPath($File)) }
             elseif ([Path]::IsPathFullyQualified($Folder)) { [Path]::GetFullPath($Folder) }
             else { [Path]::GetFullPath($Folder, $recorder) }
-        $relative = [Path]::GetRelativePath($recorder, $directory)
+        $relative = [Path]::GetRelativePath($recorder, [Path]::TrimEndingDirectorySeparator($directory))
         if ($relative -in '.', '..' -or $relative -match '[/\\:]') {
             throw 'Select a direct child folder of the recorder or a file in that folder.'
         }
@@ -67,29 +67,34 @@ function Write-ClipState {
     $bytes = [Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject $Value -Depth 10))
     $stream = [File]::Open($temp, 'CreateNew', 'Write', 'None')
     try {
-        $stream.Write($bytes)
-        $stream.Flush($true)
+        try {
+            $stream.Write($bytes)
+            $stream.Flush($true)
+        }
+        finally { $stream.Dispose() }
+        [File]::Move($temp, $Path, $true)
     }
-    finally { $stream.Dispose() }
-    [File]::Move($temp, $Path, $true)
+    finally {
+        if ([File]::Exists($temp)) { [File]::Delete($temp) }
+    }
 }
 
 function Invoke-ClipStep {
     param(
         [IDictionary] $Run, [string] $Step, [scriptblock] $Action,
-        [IDictionary] $Raw, [IDictionary] $Candidate
+        [IDictionary] $Raw, [IDictionary] $Candidate, [IDictionary] $Metrics = @{}
     )
 
     $Run.Report.Step = $Step
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $code = 'Failed'
-    $metrics = @{}
     try {
         $value = & $Action
         if ($value -is [IDictionary]) { $metrics = $value }
         $code = 'Complete'
         if ($metrics['Status'] -match '^[A-Za-z]+$') { $code = $metrics.Status }
         elseif ($Step -eq 'Guard') { $code = $metrics.Reason }
+        elseif ($Run.Stop -and $Run.Report.Status -eq 'Paused') { $code = 'Paused' }
         return $value
     }
     catch {
@@ -123,10 +128,20 @@ function Invoke-ClipStep {
     }
 }
 
+function Show-ClipStart {
+    param([IDictionary] $Run, [IDictionary] $Raw)
+
+    if ($Run.Notified) { return }
+    $notice = Invoke-ClipStep $Run Notify { Show-ClipNotification -Config $Run.Config } $Raw
+    $Run.Notified = $true
+    $Run.Report.Notified = $notice.Shown
+}
+
 function Test-ClipCapacity {
     param([IDictionary] $Run, [IDictionary] $Raw, [switch] $Notify)
 
     if ($Run.Stop) { return $false }
+    $previous = $Run.Report.Step
     $guard = Invoke-ClipStep $Run Guard { Test-ClipGuard -Config $Run.Config } $Raw
     if ($guard.Allowed -isnot [bool] -or !$guard.Allowed) {
         $Run.Stop = $true
@@ -136,15 +151,16 @@ function Test-ClipCapacity {
             'Cpu' { 'Cpu' }
             'Memory' { 'Memory' }
             'Process' { 'Process' }
-            default { throw 'The resource guard could not read the target.' }
+            default {
+                $Run.Report.Reason = 'Unavailable'
+                throw 'The resource guard could not read the target.'
+            }
         }
         return $false
     }
-    if ($Notify -and !$Run.Notified) {
-        $notice = Invoke-ClipStep $Run Notify { Show-ClipNotification -Config $Run.Config } $Raw
-        $Run.Notified = $true
-        $Run.Report.Notified = $notice.Shown
-    }
+    if ($Notify) { Show-ClipStart $Run $Raw }
+    $Run.Ready = $true
+    $Run.Report.Step = $previous
     return $true
 }
 
@@ -170,6 +186,7 @@ function Invoke-ClipRun {
 function Get-ClipPendingCount {
     param([IDictionary] $Run)
 
+    if ($Run.Report.Role -eq 'PC' -and !$Run.RegisterReady) { return $null }
     $count = $Run.Report.Pending
     if (!$Run['Records']) { return $count }
     foreach ($raw in $Run.Records.Values) {
@@ -209,6 +226,15 @@ function Send-ClipRunAlert {
     $reason = if ($result.Reason -in 'Disk', 'OverBudget', 'ArchiveUnavailable') { $result.Reason }
         else { 'Failed' }
     try {
+        $lastRun = Join-Path $Run.Root 'last-run.json'
+        if ($reason -eq 'Disk' -and !$Run.Ready -and [File]::Exists($lastRun)) {
+            Assert-ClipLocalPath $lastRun
+            $last = ConvertFrom-Json -InputObject ([File]::ReadAllText($lastRun)) -AsHashtable
+            if ($last['Reason'] -eq 'Disk' -and $last['Alert'] -in 'Sent', 'AlreadySent') {
+                $result.Alert = 'AlreadySent'
+                return
+            }
+        }
         $alert = Send-ClipFailure -Config $Run.Config -RunId $result.RunId -Role $result.Role -Reason $reason
         if ($alert.Status -ne 'Sent') { throw 'The failure message has no receipt.' }
         $result.Alert = 'Sent'
@@ -320,6 +346,8 @@ function Invoke-ClipPipeline {
         Flow = 'Review'
         Report = $result
         Stop = $false
+        RegisterReady = $false
+        Ready = $false
         Notified = $false
     }
     try {
@@ -343,7 +371,7 @@ function Invoke-ClipPipeline {
         }
         catch {
             $result.Status = 'Failed'
-            $result.Reason = 'Failed'
+            if (!$result.Reason) { $result.Reason = 'Failed' }
             $result.Failed++
         }
 

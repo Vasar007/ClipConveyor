@@ -162,7 +162,7 @@ try {
     $null = Add-RunInput $case
     $null = Invoke-RunFixture $case
     $raw = Read-RunRecord $case
-    $test.Snapshot.Raws = @(@{ Id = $raw.Id; RawDecision = 'Archive'; Candidates = @() })
+    $test.Snapshot.Raws = @(@{ Id = $raw.Id; RawDecision = 'Archive'; Candidates = @(Get-TestDrop $raw) })
     $test.ArchiveOffline = $true
     $offline = Invoke-RunFixture $case
     $current = Read-RunRecord $case
@@ -178,7 +178,7 @@ try {
     if (!$missing.Pending -or $test.Calls.Contains('Move')) {
         throw 'An archive needs a current service record.'
     }
-    $test.Snapshot.Raws = @(@{ Id = $raw.Id; RawDecision = $null; Candidates = @() })
+    $test.Snapshot.Raws = @(@{ Id = $raw.Id; RawDecision = $null; Candidates = @(Get-TestDrop $raw) })
     $empty = Invoke-RunFixture $case
     if (!$empty.Pending -or $test.Calls.Contains('Move')) {
         throw 'An empty raw decision cannot authorize the cached move.'
@@ -215,7 +215,7 @@ try {
     $raw.RestoreHold = $true
     Import-Module "$($case.Root.FullName)/test checkout/Sources/Recordings/Recordings.psm1" -Scope Local
     $null = Save-ClipRecord -Config $case.Config -Record $raw
-    $case.Config.Test.Snapshot.Raws = @(@{ Id = $raw.Id; RawDecision = 'Remove'; Candidates = @() })
+    $case.Config.Test.Snapshot.Raws = @(@{ Id = $raw.Id; RawDecision = 'Remove'; Candidates = @(Get-TestDrop $raw) })
     $protected = Invoke-RunFixture $case -File $source
     if ($protected.Status -ne 'Complete' -or $case.Config.Test.Calls.Contains('Move') -or
         (Read-RunRecord $case).RawDecision -or ![IO.File]::Exists($raw.Candidates[0].SharePath)) {

@@ -80,6 +80,14 @@ function Read-RunRecord {
     }
 }
 
+function Get-TestDrop {
+    param($Raw)
+
+    foreach ($clip in $Raw.Candidates) {
+        @{ Id = $clip.Id; Decision = 'Drop'; Actor = 'Owner'; DropReason = 'raw decision' }
+    }
+}
+
 function Clear-RunFixture {
     [CmdletBinding(SupportsShouldProcess)]
     param($Case)

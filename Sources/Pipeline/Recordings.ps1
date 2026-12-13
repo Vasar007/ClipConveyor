@@ -105,7 +105,10 @@ function Request-ClipPermission {
 
     if (!$Raw.Duration) {
         $info = Invoke-ClipStep $Run Probe {
-            Get-ClipMediaInfo -Path $Raw.Path -Config $Run.Config
+            Assert-ClipRecording $Run $Raw
+            $probe = Get-ClipMediaInfo -Path $Raw.Path -Config $Run.Config
+            Assert-ClipRecording $Run $Raw
+            return $probe
         } $Raw
         $Raw.Duration = $info.Duration
         $null = Save-ClipRecord -Config $Run.Config -Record $Raw
@@ -129,6 +132,15 @@ function Request-ClipPermission {
     return $false
 }
 
+function Assert-ClipRecording {
+    param([IDictionary] $Run, [IDictionary] $Raw)
+
+    if ((Get-ClipFingerprint -Config $Run.Config -Path $Raw.Path) -cne $Raw.Id) {
+        $Run.Report.Reason = 'RecordingChanged'
+        throw 'The recording changed after intake.'
+    }
+}
+
 function Invoke-ClipDetection {
     param([IDictionary] $Run, [IDictionary] $Raw)
 
@@ -142,22 +154,25 @@ function Invoke-ClipDetection {
     }
     if ($Raw.Status -eq 'AwaitingProcess' -and $Run.Long[$Raw.Id] -eq 'Pending') { return }
     if (!(Test-ClipAllowance $Run $Raw.Id)) { return }
+    if (!(Test-ClipCapacity $Run $Raw)) { return }
     if (!(Request-ClipPermission $Run $Raw)) { return }
     if (!(Test-ClipCapacity $Run $Raw -Notify)) { return }
-    if ((Get-ClipFingerprint -Config $config -Path $Raw.Path) -cne $Raw.Id) {
-        throw 'The recording changed after intake.'
-    }
+    Assert-ClipRecording $Run $Raw
     if (!$today) { $Run.Daily[$Raw.Game]++ }
     $Run.Report.Processed++
     $Raw.JudgeAt = [DateTimeOffset]::Now.ToString('o')
     $Raw.Status = 'Judging'
     $null = Save-ClipRecord -Config $config -Record $Raw
+    $knownUsage = @{}
     $result = Invoke-ClipStep $Run Judge {
         if ($options.OfflineResult) {
             $json = [File]::ReadAllText($options.OfflineResult)
             $answer = ConvertFrom-ClipJudgeResult -Json $json -Config $config -Raw $Raw
         }
         else { $answer = Invoke-ClipJudge -Config $config -Raw $Raw }
+        foreach ($key in 'CostUsd', 'InputTokens', 'OutputTokens') {
+            $knownUsage[$key] = $answer[$key]
+        }
         if ($answer.Status -notin 'Ready', 'NothingFound', 'OverBudget' -or
             ($answer.Status -eq 'Ready') -ne ($answer.Candidates.Count -gt 0)) {
             throw 'The judge returned an invalid state.'
@@ -189,7 +204,7 @@ function Invoke-ClipDetection {
         $Raw.OverTokenBudget = $answer.OverTokenBudget
         $null = Save-ClipRecord -Config $config -Record $Raw
         return $answer
-    } $Raw
+    } $Raw -Metrics $knownUsage
     if ($result.OverTokenBudget) { $Run.Report.OverTokenBudget++ }
     if ($result.Status -eq 'OverBudget') {
         $Run.Stop = $true
@@ -217,6 +232,9 @@ function Invoke-ClipBatch {
     foreach ($candidate in $Raw.Candidates) {
         if ($Run.Flow -eq 'Manual') {
             if ($candidate.Id -cnotin $Run.Config.Pipeline.ApprovedIds) { continue }
+            if ($candidate['TrimHash'] -and !$candidate['TrimStage'] -and [File]::Exists($candidate.TrimPath)) {
+                continue
+            }
             $candidate.Decision = 'Post'
             $candidate.Actor = 'Owner'
         }
@@ -232,7 +250,6 @@ function Invoke-ClipItem {
 
     if ($Raw.Status -in 'Skipped', 'Trimmed', 'Importing' -or $Raw['RecycleHold']) { return }
     if ($Raw.Status -eq 'NothingFound' -and !$Raw.RawDecision) { return }
-    if (!(Test-ClipCapacity $Run $Raw)) { return }
     if ($Raw['Transfer'] -or $Raw.Status -in 'NothingFound', 'Quarantined', 'Archived', 'Recycled') {
         if (!$Raw['Transfer']) {
             foreach ($candidate in $Raw.Candidates) { Remove-ClipReviewCopy $Run $Raw $candidate }
@@ -268,7 +285,6 @@ function Invoke-ClipComputer {
     $Run.Started = [Collections.Generic.HashSet[string]]::new()
     $repairGuard = {
         param($record)
-        if (!(Test-ClipCapacity $Run $record)) { return $false }
         if (!(Test-ClipAllowance $Run $record.Id)) { return $false }
         return Test-ClipCapacity $Run $record -Notify
     }
@@ -277,6 +293,7 @@ function Invoke-ClipComputer {
     })
     $Run.Report.Step = 'Register'
     Read-ClipRegister $Run $Snapshot
+    $Run.RegisterReady = $true
     foreach ($repair in $repairs) {
         if ($repair.Status -eq 'Busy' -and $repair['Reason']) {
             $Run.Report.Status = 'Failed'
@@ -315,7 +332,7 @@ function Invoke-ClipComputer {
             $Run.Report.Pending++
             continue
         }
-        if (!(Test-ClipCapacity $Run -Notify)) { return }
+        Show-ClipStart $Run $recording
         $imported = Invoke-ClipStep $Run Intake {
             $mode = if ($Run.Flow -eq 'Review') { $config.Recordings.IntakeMode } else { 'Copy' }
             Import-ClipRecording -Recording $recording -Config $config -Mode $mode

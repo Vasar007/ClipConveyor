@@ -13,9 +13,39 @@ function Receive-ClipSnapshot {
     return $snapshot
 }
 
+function Test-ClipCandidateSet {
+    param([IDictionary] $Raw, [IDictionary] $Review)
+
+    if (!$Review -or $Review['Candidates'] -isnot [array] -or
+        $Review.Candidates.Count -ne $Raw.Candidates.Count) { return $false }
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($row in $Review.Candidates) {
+        if ($row.Id -isnot [string] -or !$ids.Add($row.Id)) { return $false }
+    }
+    foreach ($clip in $Raw.Candidates) {
+        if (!$ids.Remove($clip.Id)) { return $false }
+    }
+    return $true
+}
+
+function Assert-ClipDecision {
+    param([IDictionary] $Run, [IDictionary] $Raw, [IDictionary] $Candidate)
+
+    $review = $Run.Reviews[$Raw.Id]
+    if ($review -and (Test-ClipCandidateSet $Raw $review)) {
+        $match = $review.Candidates | Where-Object Id -CEQ $Candidate.Id
+        if ($match.Decision -ceq $Candidate.Decision) { return }
+        if ($match.Decision -eq 'Pending' -and $Candidate.Decision -eq 'Drop' -and
+            $Raw.RawDecision -and $Raw.RawDecision -eq $review.RawDecision) { return }
+    }
+    $Run.Report.Reason = 'DecisionUnavailable'
+    throw 'The service did not confirm the candidate decision.'
+}
+
 function Merge-ClipDecision {
     param([IDictionary] $Raw, [IDictionary] $Review)
 
+    if (!(Test-ClipCandidateSet $Raw $Review)) { throw 'The service returned a different review set.' }
     $choice = $Review['RawDecision']
     if ($choice) {
         if ($choice -notin 'Keep', 'Remove', 'Archive' -or ($Raw.RawDecision -and $Raw.RawDecision -ne $choice)) {
@@ -26,7 +56,6 @@ function Merge-ClipDecision {
     }
     foreach ($candidate in $Raw.Candidates) {
         $matchesById = @($Review.Candidates | Where-Object Id -CEQ $candidate.Id)
-        if ($matchesById.Count -gt 1) { throw 'The service repeated a candidate ID.' }
         if ($matchesById.Count) {
             $remote = $matchesById[0]
             $decision = $remote.Decision
@@ -58,10 +87,13 @@ function Submit-ClipPost {
     if ($Candidate.Decision -ne 'Post' -or $Candidate.Actor -ne 'Owner') {
         throw 'Only an approved candidate can enter the queue.'
     }
+    Assert-ClipDecision $Run $Raw $Candidate
+    if (!(Test-ClipSavedOutput $Run $Candidate Share $Raw) -or !(Test-ClipSavedOutput $Run $Candidate Trim $Raw)) {
+        if ($Run.Stop) { return }
+        $Run.Report.Reason = 'OutputUnverified'
+        throw 'The posting queue needs a valid share copy and trim.'
+    }
     $receipt = Invoke-ClipStep $Run Queue {
-        if (!(Test-ClipSavedOutput $Run $Candidate Share) -or !(Test-ClipSavedOutput $Run $Candidate Trim)) {
-            throw 'The posting queue needs a valid share copy and trim.'
-        }
         Add-ClipPost -Config $Run.Config -Raw $Raw -Candidate $Candidate
     } $Raw $Candidate
     if ($receipt.Status -notin 'Queued', 'Posted' -or $receipt.Id -cne $Candidate.Id) {
@@ -93,8 +125,8 @@ function Sync-ClipStock {
             }
             continue
         }
-        if (!(Test-ClipCapacity $Run $raw -Notify)) { return }
         Submit-ClipPost $Run $raw $clip
+        if ($Run.Stop) { return }
     }
 }
 
@@ -109,9 +141,11 @@ function Invoke-ClipDisposition {
     if (!$move -and !$retain -and !$recycle) { return }
     if ($Raw.Status -in 'Archived', 'Recycled') { return }
     # A saved choice cannot start a move after the service loses that choice.
-    if ($move -and !$Raw['Transfer']) {
+    $finishing = $Raw['Transfer'] -and ![IO.File]::Exists($Raw.Path)
+    if (($move -or $Raw['Transfer']) -and !$finishing) {
         $remote = $Run.Reviews[$Raw.Id]
-        if (!$remote -or $remote['RawDecision'] -ne $Raw.RawDecision) {
+        if (!(Test-ClipCandidateSet $Raw $remote) -or $remote['RawDecision'] -ne $Raw.RawDecision -or
+            (!$move -and !$remote['Expired'])) {
             $Run.Report.Status = 'Failed'
             $Run.Report.Step = 'Sync'
             $Run.Report.Reason = 'DecisionUnavailable'
@@ -127,20 +161,21 @@ function Invoke-ClipDisposition {
     $callbacks = @{
         VerifyOutput = {
             param($clip)
-            return (Test-ClipSavedOutput $Run $clip Share) -and (Test-ClipSavedOutput $Run $clip Trim)
+            return (Test-ClipSavedOutput $Run $clip Share $Raw) -and (Test-ClipSavedOutput $Run $clip Trim $Raw)
         }
         Expire = {
             param($record)
             $answer = Invoke-ClipStep $Run Expire {
                 Close-ClipReview -Config $Run.Config -Raw $record
             } $record
-            if ($answer.Status -ne 'Expired' -or $answer.Candidates.Count -ne $record.Candidates.Count) { return $false }
+            if ($answer.Status -ne 'Expired' -or !(Test-ClipCandidateSet $record $answer)) { return $false }
             foreach ($item in $record.Candidates) {
                 $rows = @($answer.Candidates | Where-Object Id -CEQ $item.Id)
                 $expected = if ($item.Decision -eq 'Pending') { 'Expired' } else { $item.Decision }
                 if ($rows.Count -ne 1 -or $rows[0].Decision -cne $expected) { return $false }
             }
             Merge-ClipDecision $record $answer
+            $Run.Reviews[$record.Id] = $answer
             return !$record.RawDecision -and $record.Candidates.Decision -notcontains 'Post'
         }
         Interactive = $IsWindows -and [Environment]::UserInteractive -and
@@ -148,10 +183,11 @@ function Invoke-ClipDisposition {
     }
     $action = $preview
     if ($preview.Status -eq 'Planned') {
-        if (!(Test-ClipCapacity $Run $Raw -Notify)) { return }
+        if (!(Test-ClipCapacity $Run $Raw -Notify:(!$recycle -or $callbacks.Interactive))) { return }
         $action = Invoke-ClipStep $Run Cleanup {
             Invoke-ClipCleanup -Config $config -Id $Raw.Id @callbacks
         } $Raw
+        if ($Run.Stop) { return }
     }
     if ($action.Status -eq 'Unverified' -and ($recycle -or $action['Action'] -eq 'Recycle')) {
         $current = $action.Record
@@ -188,10 +224,12 @@ function Send-ClipBatchReview {
 
     foreach ($candidate in $Raw.Candidates) {
         if ($candidate.Decision -ne 'Pending' -or $candidate['MessageId']) { continue }
+        if (!(Test-ClipSavedOutput $Run $candidate Share $Raw)) {
+            if ($Run.Stop) { return }
+            $Run.Report.Reason = 'OutputUnverified'
+            throw 'The review needs a valid share copy.'
+        }
         $receipt = Invoke-ClipStep $Run Review {
-            if (!(Test-ClipSavedOutput $Run $candidate Share)) {
-                throw 'The review needs a valid share copy.'
-            }
             Send-ClipReview -Config $Run.Config -Raw $Raw -Candidate $candidate
         } $Raw $candidate
         if ($receipt.Status -eq 'Closed') {
@@ -214,16 +252,24 @@ function Invoke-ClipReview {
     param([IDictionary] $Run, [IDictionary] $Raw)
 
     Send-ClipBatchReview $Run $Raw
+    if ($Run.Stop) { return }
     foreach ($candidate in $Raw.Candidates) {
         if ($candidate.Decision -in 'Drop', 'Expired') {
             Remove-ClipReviewCopy $Run $Raw $candidate
+            if ($Run.Stop) { return }
             continue
         }
         if ($candidate.Decision -eq 'Post' -and !$candidate['QueueStatus']) {
-            if (!(Test-ClipSavedOutput $Run $candidate Share)) { throw 'The approved share changed.' }
+            Assert-ClipDecision $Run $Raw $candidate
+            if (!(Test-ClipSavedOutput $Run $candidate Share $Raw)) {
+                if ($Run.Stop) { return }
+                $Run.Report.Reason = 'OutputUnverified'
+                throw 'The approved share changed.'
+            }
             Confirm-ClipOutput $Run $Raw $candidate Trim
             if ($Run.Stop) { return }
             Submit-ClipPost $Run $Raw $candidate
+            if ($Run.Stop) { return }
         }
     }
     Invoke-ClipDisposition $Run $Raw

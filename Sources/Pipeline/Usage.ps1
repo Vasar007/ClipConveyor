@@ -94,7 +94,10 @@ function Read-ClipUsage {
     foreach ($path in ($files | Sort-Object)) {
         if ([IO.Path]::GetFileName($path) -notmatch '^usage-[0-9]{4}-[0-9]{2}\.jsonl$') { continue }
         Assert-ClipUsageFile $path
-        $text = [IO.File]::ReadAllText($path)
+        $stream = [IO.File]::Open($path, 'Open', 'Read', 'ReadWrite')
+        $reader = [IO.StreamReader]::new($stream)
+        try { $text = $reader.ReadToEnd() }
+        finally { $reader.Dispose() }
         if (-not $text.EndsWith("`n") -and -not $text.EndsWith('}')) {
             $text = $text.Substring(0, $text.LastIndexOf("`n") + 1)
         }
@@ -121,6 +124,7 @@ function Write-ClipUsage {
     $Candidate ??= @{}
     $Metrics ??= @{}
     $failure = $Step -eq 'Judge' -and $Result -eq 'Failed'
+    $size = if ($Step -in 'Review', 'Queue', 'Discard') { $Candidate['ShareSize'] } else { $Raw['Size'] }
     $row = [ordered]@{
         Time = [DateTimeOffset]::Now.ToString('o')
         Role = $Role
@@ -131,7 +135,8 @@ function Write-ClipUsage {
         RawId = Get-ClipUsageHash $Raw['Id']
         CandidateId = Get-ClipUsageHash $Candidate['Id']
         LengthSeconds = [double]$Candidate['End'] - [double]$Candidate['Start']
-        Size = [long]($Metrics['Size'] ?? $Raw['Size'])
+        Size = [long]($Metrics['Size'] ?? $size)
+        Stocked = if ($Step -eq 'Queue') { $Metrics['Stocked'] }
         Candidates = ($Raw['Candidates'] ?? @()).Count
         InputTokens = if (!$failure -or $null -ne $Metrics['InputTokens']) { [long]$Metrics['InputTokens'] }
         OutputTokens = if (!$failure -or $null -ne $Metrics['OutputTokens']) { [long]$Metrics['OutputTokens'] }
@@ -174,8 +179,10 @@ function Write-ClipTapUsage {
 }
 
 function Get-ClipUsageReport {
+    [CmdletBinding()]
     param([Parameter(Mandatory)] [System.Collections.IDictionary] $Config)
 
+    $ErrorActionPreference = 'Stop'
     $cap = ($Config['Judge'] ?? @{})['MaxBudgetUsd']
     $report = @{
         Games = @{}
@@ -215,7 +222,7 @@ function Get-ClipUsageReport {
             $raw.CostUsd += $cost
             if ($row.Step -eq 'Judge') { $raw.Candidates = $row.Candidates }
         }
-        if ($row.Step -eq 'Run' -and !$row['Scoped'] -and $null -ne $row.Pending) {
+        if ($row.Step -eq 'Run' -and $row.Role -eq 'PC' -and !$row['Scoped'] -and $null -ne $row.Pending) {
             $report.Pending = $row.Pending
         }
     }

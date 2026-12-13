@@ -30,12 +30,13 @@ function Assert-ClipOutputPath {
 }
 
 function Test-ClipSavedOutput {
-    param([IDictionary] $Run, [IDictionary] $Candidate, [string] $Kind)
+    param([IDictionary] $Run, [IDictionary] $Candidate, [string] $Kind, [IDictionary] $Raw)
 
     $path = $Candidate["$($Kind)Path"]
     $hash = $Candidate["$($Kind)Hash"]
     if (!$path -or !$hash) { return $false }
     Assert-ClipOutputPath $Run $path $Kind
+    if (!(Test-ClipCapacity $Run $Raw -Notify)) { return $false }
     if (![File]::Exists($path) -or (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $hash) {
         return $false
     }
@@ -58,13 +59,14 @@ function New-ClipPlannedOutput {
     if (!$PSCmdlet.ShouldProcess($Candidate.Id, "Prepare $Kind output")) {
         throw 'The output change was canceled.'
     }
-    if ($path -and ![File]::Exists($stage) -and (Test-ClipSavedOutput $Run $Candidate $Kind)) {
+    if ($path -and ![File]::Exists($stage) -and (Test-ClipSavedOutput $Run $Candidate $Kind $Raw)) {
         if ($stage) {
             $Candidate[$stageKey] = $null
             $null = Save-ClipRecord -Config $config -Record $Raw
         }
-        return @{ Status = 'Recovered' }
+        return @{ Status = 'Recovered'; Size = [FileInfo]::new($path).Length }
     }
+    if ($Run.Stop) { return @{ Status = 'Paused' } }
 
     # Never adopt an unrelated file on a reserved name, even if its duration matches.
     if (!$path -or [Path]::Exists($path)) {
@@ -90,13 +92,30 @@ function New-ClipPlannedOutput {
     }
     $null = Save-ClipRecord -Config $config -Record $Raw
     if (![File]::Exists($stage)) {
-        if ((Get-ClipFingerprint -Config $config -Path $Raw.Path) -cne $Raw.Id) {
-            throw 'The recording changed after intake.'
+        Assert-ClipRecording $Run $Raw
+        $argsForMedia.BeforePublish = {
+            param([string] $temporary)
+            $ErrorActionPreference = 'Stop'
+            Assert-ClipLocalPath $temporary
+            if ([Path]::GetDirectoryName($temporary) -cne [Path]::GetDirectoryName($stage)) {
+                throw 'The temporary output left its folder.'
+            }
+            # Save the digest while only the media writer knows the temporary name.
+            $Candidate[$hashKey] = (Get-FileHash -LiteralPath $temporary -Algorithm SHA256).Hash
+            $Candidate["$($Kind)Size"] = [FileInfo]::new($temporary).Length
+            $saved = Save-ClipRecord -Config $config -Record $Raw
+            if (!$saved -or !$Candidate[$hashKey]) { throw 'Cannot save the output digest.' }
         }
         if ($Kind -eq 'Share') { $output = New-ClipShare @argsForMedia -OutputPath $stage }
         else { $output = New-ClipTrim @argsForMedia -OutputPath $stage }
         if ($output.Path -cne $stage) { throw 'The writer did not use the requested path.' }
     }
+    Assert-ClipOutputPath $Run $stage $Kind
+    if (!$Candidate[$hashKey] -or (Get-FileHash -LiteralPath $stage -Algorithm SHA256).Hash -ne $Candidate[$hashKey]) {
+        $Run.Report.Reason = 'OutputUnverified'
+        throw 'The temporary output changed or lacks a digest.'
+    }
+    if (!(Test-ClipCapacity $Run $Raw -Notify)) { return @{ Status = 'Paused' } }
     $length = $Candidate.End - $Candidate.Start
     $valid = Test-ClipOutput -Config $config -Kind $Kind -Path $stage -ExpectedDuration $length
     if ($valid -isnot [bool] -or !$valid) {
@@ -105,13 +124,6 @@ function New-ClipPlannedOutput {
         throw 'The temporary output failed the media test. The next run will use a new name.'
     }
 
-    # A restart can now prove which file we moved, even if the final save failed.
-    $digest = Get-FileHash -LiteralPath $stage -Algorithm SHA256
-    if ($Candidate[$hashKey] -and $Candidate[$hashKey] -ne $digest.Hash) {
-        throw 'The temporary output changed.'
-    }
-    $Candidate[$hashKey] = $digest.Hash
-    $null = Save-ClipRecord -Config $config -Record $Raw
     [File]::Move($stage, $path)
     $Candidate[$stageKey] = $null
     $null = Save-ClipRecord -Config $config -Record $Raw
@@ -132,20 +144,48 @@ function Remove-ClipReviewCopy {
     param([IDictionary] $Run, [IDictionary] $Raw, [IDictionary] $Candidate)
 
     if ($Candidate.Decision -notin 'Drop', 'Expired' -or !$Candidate.SharePath) { return }
+    Assert-ClipDecision $Run $Raw $Candidate
+    if (!(Test-ClipCapacity $Run $Raw)) { return }
     if (!$PSCmdlet.ShouldProcess($Candidate.Id, 'Remove the generated review copy')) {
         throw 'The removal was canceled.'
     }
     $null = Invoke-ClipStep $Run Discard {
         $path = $Candidate.SharePath
         Assert-ClipOutputPath $Run $path Share
-        if ([File]::Exists($path)) {
+        $discard = $Candidate['DiscardPath']
+        if (!$discard) {
+            $name = "discard-$([guid]::NewGuid().ToString('N')).mp4"
+            $discard = Join-Path ([Path]::GetDirectoryName($path)) $name
+        }
+        Assert-ClipOutputPath $Run $discard Share
+        if ([Path]::GetFileName($discard) -cnotmatch '^discard-[a-f0-9]{32}\.mp4$' -or
+            [Path]::GetDirectoryName($discard) -cne [Path]::GetDirectoryName($path)) {
+            throw 'Invalid disposal path.'
+        }
+        if (![File]::Exists($discard) -and [File]::Exists($path)) {
             if (!$Candidate['ShareHash'] -or
                 (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $Candidate.ShareHash) {
+                $Run.Report.Reason = 'OutputUnverified'
                 throw 'The review copy changed. Keep the file for inspection.'
             }
-            [File]::Delete($path)
+            $Candidate.DiscardPath = $discard
+            $null = Save-ClipRecord -Config $Run.Config -Record $Raw
+            [File]::Move($path, $discard)
         }
+        if ([File]::Exists($discard)) {
+            # A different file can take the public name between the first read and the move.
+            Assert-ClipOutputPath $Run $discard Share
+            if (!$Candidate['ShareHash'] -or
+                (Get-FileHash -LiteralPath $discard -Algorithm SHA256).Hash -ne $Candidate.ShareHash) {
+                if (![Path]::Exists($path)) { [File]::Move($discard, $path) }
+                $Run.Report.Reason = 'OutputUnverified'
+                throw 'The isolated file differs from the generated share.'
+            }
+            [File]::Delete($discard)
+        }
+        $Candidate['DiscardPath'] = $null
         $Candidate.SharePath = $null
+        $Candidate['ShareStage'] = $null
         $Candidate['ShareHash'] = $null
         $null = Save-ClipRecord -Config $Run.Config -Record $Raw
     } $Raw $Candidate

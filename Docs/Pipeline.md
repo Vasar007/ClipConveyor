@@ -198,6 +198,8 @@ For the split demo, repeat the normal passes with these commands.
 The PC reads the latest decisions before work. Take admits a folder.
 A long file waits for Process or Skip. The prompt uses the judge cap as
 an estimate. The last response can take the cost over the cap.
+The duration includes a delay before the first video frame.
+The runner keeps the measured seconds without rounding.
 The PC tests the guard before each recording and encode.
 One notification marks the start of heavy work.
 
@@ -255,13 +257,24 @@ $config = Get-ClipConfiguration -ConfigPath $file
 Find-ClipTelegramChat -Config $config
 ```
 
-Choose the owner and channel by hand. Put the positive owner ID in
+Choose the owner and channel by hand. If either ID is unclear, stop.
+Send no clip and install no schedule until you identify both destinations.
+Put the positive owner ID in
 `Telegram.OwnerId` and the negative channel ID in `Telegram.ChannelId`
 on both hosts. Keep the signs. The private chat uses the owner ID.
 For split mode, finish [SSH setup](Telegram.md) and set
 `Telegram.SshTarget` on the PC. Use the same removal policy on both hosts.
 Complete the PC paths and model setup. Clear `Pipeline.OfflineResult`.
 Keep manual review off.
+
+For the first live run, use a separate recorder folder on the PC.
+Keep `Recordings.Allow`, `Recordings.Skip` and `Recordings.GameMap` empty.
+Set `IntakeMode` to `Copy`. Turn off removal and retention for the trial.
+Put one valid copy under the configured recorder root. For example, use
+`Recorder/Arena/Arena 2026.01.02 - 00.41.04.01.DVR.mp4`.
+List the actual games and heavy programs in `Setup.Guard.Processes`.
+Alternatively, explicitly set `Setup.Guard.Enabled` to `false`.
+An enabled guard with an empty list fails a live PC job with `Unavailable`.
 
 On each host, set `$file` to that host's private file.
 Preview [setup](Setup.md) first. Use `-StoreToken` with `-Apply` on a second
@@ -272,12 +285,24 @@ sender that still needs its token.
 ./Setup-ClipConveyor.ps1 -ConfigPath $file -Apply
 ```
 
-Test one copied recording with the real bot. Run the PC and tap Take
-for the test folder. In split mode, run the service after each tap.
-Run the PC again. For a long file, tap Process and repeat those passes.
-Review the share, tap Post and run the passes again. Inspect the trim
-and the queue. At the next slot, make sure that only one post appears
-in the private channel. Only then install the schedule on each host.
+Before you install a schedule, each pass needs a manual command.
+Use the local file on each host. Run the service command only in `Split`.
+
+```powershell
+./Invoke-ClipConveyor.ps1 -ConfigPath $file -Role Service
+./Invoke-ClipConveyor.ps1 -ConfigPath $file -Role PC
+```
+
+1. Run the PC command first. Tap Take for the test folder.
+2. In `Split`, after every tap or reply, run the service and then the PC.
+   In `PCOnly`, run the PC after every tap or reply.
+3. If the bot asks about the length, tap Process. Repeat the passes.
+4. Review the share. Tap Post and repeat the passes.
+   Inspect the trim and the queue.
+5. At the next slot, run the service manually. In `PCOnly`, run the PC.
+   Repeat the same command in the same slot.
+   Make sure that only one post appears in the private channel.
+6. Only after a successful trial, install the schedule on each host.
 
 ```powershell
 ./Setup-ClipConveyor.ps1 -ConfigPath $file -Schedule Install -Apply
@@ -308,12 +333,23 @@ If `IncompleteUsage` is positive, some failed calls lack cost or token data.
 The totals include only known charges. A null value means unknown.
 Keep the register private. It holds the actual files and decisions.
 
+To find a game in a report, use its exact library name in a private terminal.
+
+```powershell
+$report = & ./Invoke-ClipConveyor.ps1 -ConfigPath $file -Role PC -Report
+$name = [Text.Encoding]::UTF8.GetBytes('Arena')
+$key = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($name))
+$report.Games[$key]
+```
+
 ## Recover a run
 
 | Result | Next step |
 | --- | --- |
 | `Busy` | Let the other run finish. A closed lock file is harmless. Never remove the lock during a run. |
 | `Paused` | Read `Reason`. Wait for the game to close, free space or restore resources. Then repeat the job. |
+| `Unavailable` | Inspect the live process list and resource readings. This guard failure stops the run. |
+| `RecordingChanged` | Compare the library file with the registered source. Restore the original before you repeat the probe. |
 | `OverBudget` | Inspect the [judge budget](Judge.md). The next day permits another attempt. Use `-File` for a deliberate earlier retry. |
 | `Failed` | Read `Step`, `Reason` and `Alert` in the local report. The command exits with an error. |
 | `ArchiveUnavailable` | Restore the archive connection and rerun the PC. Keep the source in place. |
@@ -339,8 +375,9 @@ If expiry stopped before the local save, run the PC again.
 Only the same set of closed candidates permits a retention move.
 
 For an interrupted output, rerun with the same work folder.
-The PC saves the planned path, tests the temporary output and records
-its digest before the final move. It leaves occupied names alone.
+The PC saves the planned path and digest before the media writer publishes
+the file. It leaves occupied names alone. Keep any disputed temporary file
+for inspection. A Drop isolates its share and compares the digest again.
 If the approved share or trim changed, restore it from a trusted copy.
 Do not remove the register, change a digest or delete a source file to
 make the run pass.

@@ -16,12 +16,21 @@ try {
     }
     $test.Crash = ''
     $test.SuppressReceipt = $false
+    $test.Block = 'Unavailable'
+    $unknown = Invoke-RunFixture $case
+    if ($unknown.Status -ne 'Failed' -or $unknown.Reason -ne 'Unavailable' -or $test.Calls.Contains('Import')) {
+        throw 'An unavailable guard must fail the run before any intake.'
+    }
     $test.Block = 'Disk'
     $test.Repair = $true
     $blocked = Invoke-RunFixture $case -File $source
     if ($blocked.Status -ne 'Paused' -or $blocked.Reason -ne 'Disk' -or
         ($test.Calls -join ',') -ne 'Sync,Guard,Alert Disk') {
         throw 'Low space must stop a pending intake repair and send one alert.'
+    }
+    $repeat = Invoke-RunFixture $case -File $source
+    if ($repeat.Reason -ne 'Disk' -or $test.Calls.Contains('Alert Disk')) {
+        throw 'A continuous disk pause must not repeat the same notice.'
     }
 
     $test.Repair = $false
@@ -43,7 +52,10 @@ try {
     $raw = Read-RunRecord $case
     $first = $raw.Candidates[0]
     $test.Snapshot.Raws = @(@{
-        Id = $raw.Id; Candidates = @(@{ Id = $first.Id; Decision = 'Post'; Actor = 'Job' })
+        Id = $raw.Id; Candidates = @(
+            @{ Id = $first.Id; Decision = 'Post'; Actor = 'Job' }
+            @{ Id = $raw.Candidates[1].Id; Decision = 'Pending' }
+        )
     })
     $forged = Invoke-RunFixture $case
     if ($forged.Status -ne 'Failed' -or $test.Calls.Contains('Trim') -or @($test.Calls -like 'Queue *').Count) {
@@ -116,6 +128,8 @@ try {
         @($test.Calls -match '^(Review|Queue|Judge)').Count) {
         throw 'Manual approvals must create only the selected trim, with no review or publication.'
     }
+    $idle = Invoke-RunFixture $case -File $source
+    if ($idle.Notified -or $test.Calls.Contains('Trim')) { throw 'A completed manual cut needs no new toast.' }
 
     $emptyFile = Add-RunInput $case 'quiet'
     [IO.File]::WriteAllText($settings.OfflineResult, '{"Candidates":[]}')
@@ -138,6 +152,98 @@ try {
     if ($cut.Status -ne 'Complete' -or $cut.Pending -or @($calls -eq 'Trim').Count -ne 2 -or
         @($calls -match '^(Share|Review|Queue)').Count -or (Read-RunRecord $case).Status -ne 'Trimmed') {
         throw 'Without conversion a manual run must cut every valid segment and send no reviews.'
+    }
+}
+finally { Clear-RunFixture $case }
+
+$case = New-RunFixture
+try {
+    $null = Add-RunInput $case
+    $test = $case.Config.Test
+    $test.Crash = 'PublishProof'
+    $failed = Invoke-RunFixture $case
+    $candidate = (Read-RunRecord $case).Candidates[0]
+    if ($failed.Status -ne 'Failed' -or !$test.Calls.Contains('Share') -or
+        [IO.File]::Exists($candidate.SharePath) -or [IO.File]::Exists($candidate.ShareStage)) {
+        throw 'A failed digest save must prevent publication.'
+    }
+    $test.Crash = 'Share'
+    $interrupted = Invoke-RunFixture $case
+    $candidate = (Read-RunRecord $case).Candidates[0]
+    if ($interrupted.Status -ne 'Failed' -or !$candidate.ShareHash -or ![IO.File]::Exists($candidate.ShareStage)) {
+        throw 'A visible stage needs a saved digest even if the writer never returns.'
+    }
+    [IO.File]::WriteAllText($candidate.ShareStage, 'Share 7 unrelated')
+    $test.Crash = ''
+    $blocked = Invoke-RunFixture $case
+    if ($blocked.Status -ne 'Failed' -or @($test.Calls -like 'Review *').Count -or
+        [IO.File]::ReadAllText($candidate.ShareStage) -ne 'Share 7 unrelated') {
+        throw 'Never adopt an unrelated replacement at a pending stage path.'
+    }
+}
+finally { Clear-RunFixture $case }
+
+$case = New-RunFixture
+try {
+    $null = Add-RunInput $case
+    $test = $case.Config.Test
+    $null = Invoke-RunFixture $case
+    $raw = Read-RunRecord $case
+    $share = $raw.Candidates[0].SharePath
+    $test.Snapshot.Raws = @(@{
+        Id = $raw.Id; RawDecision = $null
+        Candidates = @(
+            @{ Id = $raw.Candidates[0].Id; Decision = 'Drop'; Actor = 'Owner' }
+            @{ Id = $raw.Candidates[1].Id; Decision = 'Pending' }
+        )
+    })
+    $test.SwapOnDiscard = $true
+    $failed = Invoke-RunFixture $case
+    if ($failed.Status -ne 'Failed' -or [IO.File]::ReadAllText($share) -ne 'replacement') {
+        throw 'Disposal must preserve a replacement that arrives during the ownership test.'
+    }
+}
+finally { Clear-RunFixture $case }
+
+$case = New-RunFixture
+try {
+    $test = $case.Config.Test
+    $null = Add-RunInput $case
+    $test.Block = 'Process'
+    $test.After = 'Share'
+    $null = Invoke-RunFixture $case
+    $raw = Read-RunRecord $case
+    $test.Snapshot.Raws = @(@{
+        Id = $raw.Id; Candidates = @(
+            @{ Id = $raw.Candidates[0].Id; Decision = 'Post'; Actor = 'Owner' }
+            @{ Id = $raw.Candidates[1].Id; Decision = 'Pending' }
+        )
+    })
+    $test.Block = ''
+    $invalid = Invoke-RunFixture $case
+    if ($invalid.Status -ne 'Failed' -or $test.Calls.Contains('Trim') -or @($test.Calls -like 'Queue *').Count) {
+        throw 'A Post needs a review message for the candidate.'
+    }
+}
+finally { Clear-RunFixture $case }
+
+$case = New-RunFixture
+try {
+    $null = Add-RunInput $case
+    $test = $case.Config.Test
+    $test.InvalidOutput = 'Share'
+    $bad = Invoke-RunFixture $case
+    $record = Read-RunRecord $case
+    $files = @(Get-ChildItem -LiteralPath "$($case.Config.Setup.Paths.Work)/Media" -Filter 'stage-*.mp4')
+    if ($bad.Status -ne 'Failed' -or $files.Count -ne 1 -or $record.Candidates[0].ShareStage -or
+        @($test.Calls -like 'Review *').Count) {
+        throw 'A bad stage must leave the plan and stay out of review.'
+    }
+    $test.InvalidOutput = ''
+    $retry = Invoke-RunFixture $case
+    if ($retry.Status -ne 'Complete' -or ![IO.File]::Exists($files[0].FullName) -or
+        @($test.Calls -like 'Review *').Count -ne 2) {
+        throw 'A valid replacement must use a new stage and preserve the rejected file.'
     }
 }
 finally { Clear-RunFixture $case }

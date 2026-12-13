@@ -44,7 +44,7 @@ function Add-ClipPost {
     $Config.Test.Calls.Add("Queue $($Candidate.Id)")
     if ($Candidate.Id -notin $Raw.Candidates.Id) { throw 'Wrong recording in the queue.' }
     if ($Config.Test.Crash -eq 'Queue') { throw 'Private queue error.' }
-    return @{ Id = $Candidate.Id; Status = 'Queued'; Stocked = $true }
+    return @{ Id = $Candidate.Id; Status = 'Queued'; Stocked = !$Config.Test.HoldStock }
 }
 
 function Close-ClipReview {
@@ -56,7 +56,7 @@ function Close-ClipReview {
         return @{ Status = 'Expired'; Candidates = $Config.Test.ExpiryOverride }
     }
     return @{ Status = 'Expired'; Candidates = @($Raw.Candidates | ForEach-Object {
-        @{ Id = $_.Id; Decision = 'Expired' }
+        @{ Id = $_.Id; Decision = if ($_.Decision -eq 'Pending') { 'Expired' } else { $_.Decision } }
     }) }
 }
 
