@@ -81,9 +81,15 @@ function Repair-ClipIntake {
             @{ Status = 'Busy'; Reason = 'Missing'; Record = $null }
             continue
         }
-        if ([IO.File]::Exists($record.Path) -and !(Get-RecordingSample $record.Path)) {
-            @{ Status = 'Busy'; Record = $null }
-            continue
+        if ([IO.File]::Exists($record.Path)) {
+            if (!(Get-RecordingSample $record.Path)) {
+                @{ Status = 'Busy'; Record = $null }
+                continue
+            }
+            if ((Get-ClipFingerprint -Config $Config -Path $record.Path) -cne $record.Id) {
+                @{ Status = 'Busy'; Reason = 'Changed'; Record = $null }
+                continue
+            }
         }
         if ($PSCmdlet.ShouldProcess($record.Id, 'Resume intake')) {
             $repaired = Complete-RecordingTransfer $Config $record 'Intake'

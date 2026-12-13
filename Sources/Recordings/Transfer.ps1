@@ -149,15 +149,33 @@ function Write-RecordingCopy {
     finally { $reader.Dispose() }
 }
 
-function Write-RecordingEvent {
-    param($Config, $Record, $Action, $Mode, $Suffix, [string]$Operation)
+function Get-RecordingLog {
+    param($Config)
 
     $log = [IO.Path]::Combine((Get-RecordingStore $Config), 'moves.jsonl')
     Assert-RecordingPath $log
+    return $log
+}
+
+function Test-RecordingEvent {
+    param($Log, $Record, [string]$Action, [string]$Mode, [string]$Operation)
+
     if ($Operation -cnotmatch '\A[a-f0-9]{32}\z') { throw 'Invalid operation key.' }
-    if ([IO.File]::Exists($log) -and (Select-String -LiteralPath $log -SimpleMatch -Pattern $Operation -Quiet)) {
-        return
+    if (![IO.File]::Exists($Log)) { return $false }
+    foreach ($match in Select-String -LiteralPath $Log -SimpleMatch -CaseSensitive -Pattern $Operation) {
+        $entry = ConvertFrom-RecordingJson $match.Line
+        if ($entry -is [Collections.IDictionary] -and [object]::Equals($entry.Id, $Record.Id) -and
+            [object]::Equals($entry.Operation, $Operation) -and [object]::Equals($entry.Action, $Action) -and
+            [object]::Equals($entry.Mode, $Mode)) { return $true }
     }
+    return $false
+}
+
+function Write-RecordingEvent {
+    param($Config, $Record, $Action, $Mode, $Suffix, [string]$Operation)
+
+    $log = Get-RecordingLog $Config
+    if (Test-RecordingEvent $log $Record $Action $Mode $Operation) { return }
     $entry = @{
         Operation = $Operation
         At = [DateTimeOffset]::UtcNow.ToString('o')
@@ -230,6 +248,14 @@ function Confirm-RecordingCopy {
     }
 }
 
+function Resolve-RecordingTarget {
+    param($Config, $Record, [string]$Action)
+
+    $target = Get-RecordingTarget $Config $Record $Action $Record.Transfer.Suffix
+    if (!$target.Equals($Record.Transfer.Target, [StringComparison]::Ordinal)) { throw 'The transfer target changed.' }
+    return $target
+}
+
 function Complete-RecordingTransfer {
     param($Config, $Record, [string]$Action)
 
@@ -242,8 +268,7 @@ function Complete-RecordingTransfer {
     }
 
     $source = $Record.Path
-    $target = Get-RecordingTarget $Config $Record $Action $move.Suffix
-    if (!$target.Equals($move.Target, [StringComparison]::Ordinal)) { throw 'The transfer target changed.' }
+    $target = Resolve-RecordingTarget $Config $Record $Action
     $exists = [IO.File]::Exists($source)
     if ($exists) { Assert-RecordingContent $Config $Record $source }
     if ($move.Mode -eq 'Move' -and (Test-RecordingProtected -Config $Config -Id $Record.Id)) {

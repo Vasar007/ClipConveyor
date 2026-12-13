@@ -51,8 +51,8 @@ try {
             $probe.Original = (Get-ClipRecord -Config $settings -Id $key).Path
             Invoke-ClipCleanup -Config $settings -Id $key
         } $config $record.Id $target $mark
-    } '.'
-    Assert-Recording ($mark.Attempted -and [IO.File]::Exists($record.Path)) 'The source disappeared when the archive changed.'
+    } '"Move"|"OpenRead"|changed|differs|lost its destination'
+    Assert-Recording ($mark.Attempted -and [IO.File]::ReadAllText($record.Path) -ceq 'disconnect') 'The source disappeared when the archive changed.'
 
     $swap = Add-FixtureRecord $config 'swap'
     $swap.RawDecision = 'Archive'
@@ -75,7 +75,7 @@ try {
             }
             Invoke-ClipCleanup -Config $settings -Id $key
         } $config $swap.Id $hook
-    } '.'
+    } '"Move"|changed|differs'
     Assert-Recording ($hook.Attempted -and [IO.File]::Exists($swap.Path)) 'The final compare removed a replacement.'
 }
 finally { Remove-RecordingFixture $config }

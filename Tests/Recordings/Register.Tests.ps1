@@ -28,6 +28,9 @@ try {
     $first.Extra = @{ Active = $true; Attempts = 2; Label = $null }
     $saved = Save-ClipRecord -Config $config -Record $first
     Assert-Recording ($saved -is [hashtable]) 'Save must return one record.'
+    $extraPath = Write-FixtureFile "$($paths.Library)/duplicate.mp4" 'first'
+    $duplicate = Register-ClipRecording -Config $config -Path $extraPath -Game Arena -SavedAt $first.SavedAt
+    Assert-Recording ($duplicate.Path -ceq $first.Path) 'A second copy took over a valid library path.'
     $new = [IO.Path]::GetFullPath("$($paths.Library)/renamed.mp4")
     [IO.File]::Move($first.Path, $new)
     [IO.File]::WriteAllText($first.Path, 'reuse')

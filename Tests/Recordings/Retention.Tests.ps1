@@ -73,6 +73,10 @@ try {
     Assert-Recording ($closed.Transfer.Action -eq 'Archive' -and
         $closed.Candidates[0].Decision -eq 'Expired' -and $closed.Candidates[1].Decision -eq 'Drop' -and
         [IO.File]::Exists($record.Path)) 'The decision must reach disk before the file moves.'
+    $paths.Archive = ''
+    $paused = Invoke-ClipCleanup -Config $config -Id $id -Expire { throw 'Duplicate expiry.' }
+    Assert-Recording ($paused.Status -eq 'Unavailable' -and [IO.File]::Exists($record.Path)) 'A pending archive changed to quarantine.'
+    $paths.Archive = $archive
     $done = Invoke-ClipCleanup -Config $config -Id $id -Expire { throw 'Duplicate expiry.' }
     Assert-Recording ($done.Status -eq 'Archived' -and [IO.File]::Exists($done.Record.Path)) 'Retention did not resume after expiry.'
 

@@ -52,6 +52,11 @@ function Assert-RecordingState {
             ($Record.RawDecision -isnot [string] -or $Record.RawDecision -cnotmatch '\A(Keep|Remove|Archive)\z'))) {
         throw 'Invalid recording fields.'
     }
+    if ($null -ne $Record.RecycleIntent -and
+        ($Record.Location -ne 'Quarantine' -or $Record.RecycleIntent -isnot [string] -or
+            $Record.RecycleIntent -cnotmatch '\A[a-f0-9]{32}\z')) {
+        throw 'Invalid recycle intent.'
+    }
     if ($null -ne $Record.Transfer) {
         $pending = $Record.Transfer
         if ($pending -isnot [Collections.IDictionary] -or

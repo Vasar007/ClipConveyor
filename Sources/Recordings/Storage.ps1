@@ -96,7 +96,13 @@ function Read-RecordingJson {
 
     Assert-RecordingPath $Path
     $json = [IO.File]::ReadAllText($Path, [Text.UTF8Encoding]::new($false, $true))
-    $document = [System.Text.Json.JsonDocument]::Parse($json)
+    ConvertFrom-RecordingJson $json
+}
+
+function ConvertFrom-RecordingJson {
+    param([string]$Json)
+
+    $document = [System.Text.Json.JsonDocument]::Parse($Json)
     try { ConvertFrom-RecordingElement $document.RootElement }
     finally { $document.Dispose() }
 }

@@ -131,6 +131,12 @@ function Complete-RecordingRecycle {
     }
     if ([IO.File]::Exists($Record.Path)) { return 'Unverified' }
     Write-RecordingEvent $Config $Record 'Recycle' 'Move' 0 $Record.RecycleIntent
+    Complete-RecycleState $Config $Record
+}
+
+function Complete-RecycleState {
+    param($Config, $Record)
+
     $Record.Remove('RecycleIntent')
     $Record.Location = 'Recycled'
     $Record.Status = 'Recycled'
@@ -185,11 +191,23 @@ function Invoke-ClipCleanup {
     }
     Assert-RecordingPath $record.Path -Root $paths[$record.Location]
     Assert-RecordingFolder ([IO.Path]::GetDirectoryName($record.Path))
-    if (!$record.Transfer -and ![IO.File]::Exists($record.Path)) {
-        $result.Status = if ($record.RecycleIntent) { 'Unverified' } else { 'Unavailable' }
+    $file = [IO.FileInfo]::new($record.Path)
+    if ($record.RecycleIntent -and $action -eq 'Recycle' -and
+        (Test-RecordingEvent (Get-RecordingLog $Config) $record 'Recycle' 'Move' $record.RecycleIntent)) {
+        $result.Status = if ($file.Exists) { 'Unverified' } else { Complete-RecycleState $Config $record }
         return $result
     }
-    if ([IO.File]::Exists($record.Path)) {
+    if (!$file.Exists) {
+        if (!$record.Transfer -or ![IO.File]::Exists((Resolve-RecordingTarget $Config $record $action))) {
+            $result.Status = if ($record.RecycleIntent) { 'Unverified' } else { 'Unavailable' }
+            return $result
+        }
+    }
+    else {
+        if (!$file.Length) {
+            $result.Status = 'Unavailable'
+            return $result
+        }
         if (!(Get-RecordingSample $record.Path)) {
             $result.Status = 'Pending'
             return $result

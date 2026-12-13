@@ -11,6 +11,7 @@ try {
     $first = Write-FixtureFile "$folder/Arena 2041.02.01 - 11.00.00.00.DVR.mp4" 'first'
     $second = Write-FixtureFile "$folder/Arena 2041.02.01 - 12.00.00.00.DVR.mp4" 'second'
     $third = Write-FixtureFile "$folder/Arena 2041.02.01 - 13.00.00.00.DVR.mp4" 'reference'
+    $changed = Write-FixtureFile "$folder/Arena 2041.02.01 - 14.00.00.00.DVR.mp4" 'changed'
     New-ClipGoldManifest -Config $config -AcknowledgeEmpty
     foreach ($item in Find-ClipRecording -Config $config) {
         Assert-RecordingError {
@@ -42,13 +43,15 @@ try {
 
     $renamed = [IO.Path]::Combine($folder, 'Arena 2041.02.01 - 11.05.00.00.DVR.mp4')
     [IO.File]::Move($first, $renamed)
+    [IO.File]::WriteAllText($changed, 'replace')
     $secondKey = Get-ClipFingerprint -Config $config -Path $second
     $collision = (Get-ClipRecord -Config $config -Id $secondKey).Transfer.Target
     $null = Write-FixtureFile $collision 'another file'
     $repairs = @(Repair-ClipIntake -Config $config)
     $ok = @($repairs | Where-Object Status -EQ 'Imported')
-    Assert-Recording ($repairs.Count -eq 3 -and $ok.Count -eq 1 -and $ok[0].Record.Id -eq $secondKey -and
+    Assert-Recording ($repairs.Count -eq 4 -and $ok.Count -eq 1 -and $ok[0].Record.Id -eq $secondKey -and
         $repairs.Reason -contains 'Missing') 'A missing input stalled other repairs.'
+    Assert-Recording ($repairs.Reason -contains 'Changed' -and [IO.File]::ReadAllText($changed) -ceq 'replace') 'A changed source stopped the queue.'
     Assert-Recording ($repairs.Status -contains 'Protected' -and [IO.File]::Exists($third)) 'Repair ignored new protection.'
     Assert-Recording ([IO.File]::ReadAllText($collision) -ceq 'another file' -and
         [IO.File]::ReadAllText($ok[0].Record.Path) -ceq 'second') 'Repair overwrote a file at a taken name.'
@@ -73,6 +76,23 @@ try {
     [IO.File]::Delete($gone.Path)
     $loss = Invoke-ClipCleanup -Config $config -Id $gone.Id
     Assert-Recording ($loss.Status -eq 'Unavailable') 'A missing raw file must give a reportable result.'
+    [IO.File]::WriteAllText($gone.Path, '')
+    $empty = Invoke-ClipCleanup -Config $config -Id $gone.Id
+    Assert-Recording ($empty.Status -eq 'Unavailable') 'An empty file is more than a temporary lock.'
+
+    $waiting = Add-FixtureRecord $config 'waiting'
+    $waiting.RawDecision = 'Archive'
+    & (Get-Module Recordings) {
+        param($settings, $file)
+        Initialize-RecordingTransfer $settings $file 'Archive' 'Move'
+    } $config $waiting
+    $aside = $waiting.Path + '.aside'
+    [IO.File]::Move($waiting.Path, $aside)
+    $absent = Invoke-ClipCleanup -Config $config -Id $waiting.Id
+    Assert-Recording ($absent.Status -eq 'Unavailable' -and $absent.Record.Transfer.Action -eq 'Archive') 'A missing pair lost the saved transfer.'
+    [IO.File]::Move($aside, $waiting.Path)
+    $resumed = Invoke-ClipCleanup -Config $config -Id $waiting.Id
+    Assert-Recording ($resumed.Status -eq 'Archived' -and [IO.File]::Exists($resumed.Record.Path)) 'A restored source did not resume.'
 }
 finally { Remove-RecordingFixture $config }
 

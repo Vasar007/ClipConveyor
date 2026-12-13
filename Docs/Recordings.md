@@ -130,7 +130,8 @@ The register keeps `SourcePath` after the move. Intake sorts files by
 game, year, month and day. A taken name gets a numeric suffix.
 Repair keeps the game and day from the original scan. A new Skip
 holds that repair. A missing input and destination give `Busy` with
-reason `Missing`. Other repairs continue.
+reason `Missing`. A changed input gives `Busy` with reason `Changed`.
+Other repairs continue.
 The register stores one JSON file per fingerprint under `Work/Recordings`.
 The move log there is `moves.jsonl`.
 
@@ -170,8 +171,10 @@ and `Record`. Report `Unavailable` and `Unverified` to the operator.
 The [Windows adapter](../Sources/Recordings/WindowsBin.cs) calls
 [RecycleItem][bin] with the Recycle Bin as its destination.
 It needs a success code and a receipt for the resulting item.
-Cancellation leaves the operation pending. If a stop leaves no file
-and no confirmed result, cleanup returns `Unverified`.
+Cancellation leaves the operation pending. After an interruption,
+cleanup can finish from the log entry for the same recording and
+operation. If a stop leaves no file and no confirmed result, cleanup
+returns `Unverified`.
 The adapter has no permanent delete fallback.
 
 ## Recover from errors
@@ -182,7 +185,9 @@ It publishes the copy under its final name before removing the source.
 
 If a transfer stops, restore the destination and run intake repair or
 cleanup again. The register keeps the pending operation. A failed
-comparison keeps the source. If a target conflicts with a pending move,
+comparison keeps the source. Cleanup reports `Unavailable` for an empty
+source or when both paths are missing.
+If a target conflicts with a pending move,
 the job can choose a fresh suffix before it saves a hash. After that
 point, compare both files and preserve the matching copy before retrying.
 A hard stop can leave a `.part` file. The next run reuses a complete
