@@ -39,8 +39,6 @@ try {
 }
 finally { Remove-RecordingFixture -Config $config }
 
-'Gold tests passed.'
-
 $config = New-RecordingFixture
 try {
     $paths = $config.Setup.Paths
@@ -146,3 +144,5 @@ try {
         [IO.File]::Exists($moved)) 'Removing protection must preserve both files and leave a valid empty manifest.'
 }
 finally { Remove-RecordingFixture -Config $config }
+
+'Gold tests passed.'

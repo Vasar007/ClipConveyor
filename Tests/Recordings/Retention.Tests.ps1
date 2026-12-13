@@ -15,6 +15,11 @@ try {
     $young = Invoke-ClipCleanup -Config $config -Id $id -Expire { throw 'Too early.' }
     Assert-Recording ($young.Status -eq 'Skipped') 'The default age must keep recent candidates.'
     $config.Recordings.RetentionDays = 1
+    $empty = Add-FixtureRecord $config 'no-moments'
+    $empty.CandidatesAt = $ago
+    $null = Save-ClipRecord -Config $config -Record $empty
+    $ignored = Invoke-ClipCleanup -Config $config -Id $empty.Id
+    Assert-Recording ($ignored.Status -eq 'Skipped' -and [IO.File]::Exists($empty.Path)) 'A batch date alone cannot start retention.'
     $uncut = Invoke-ClipCleanup -Config $config -Id $id -Expire { throw 'No share copy.' }
     Assert-Recording ($uncut.Status -eq 'Pending') 'An unfinished batch cannot expire.'
 
@@ -57,7 +62,7 @@ try {
     Assert-RecordingError {
         & (Get-Module Recordings) {
             param($settings, $key)
-            function Initialize-RecordingTransfer { throw 'Stop after expiry.' }
+            function Complete-RecordingTransfer { throw 'Stop after expiry.' }
             Invoke-ClipCleanup -Config $settings -Id $key -Expire {
                 param($current)
                 return $current.Candidates[0].Decision -eq 'Pending' -and [IO.File]::Exists($current.Path)
@@ -65,18 +70,56 @@ try {
         } $config $id
     } 'Stop after expiry'
     $closed = Get-ClipRecord -Config $config -Id $id
-    Assert-Recording ($closed.Candidates[0].Decision -eq 'Expired' -and $closed.Candidates[1].Decision -eq 'Drop' -and
+    Assert-Recording ($closed.Transfer.Action -eq 'Archive' -and
+        $closed.Candidates[0].Decision -eq 'Expired' -and $closed.Candidates[1].Decision -eq 'Drop' -and
         [IO.File]::Exists($record.Path)) 'The decision must reach disk before the file moves.'
     $done = Invoke-ClipCleanup -Config $config -Id $id -Expire { throw 'Duplicate expiry.' }
     Assert-Recording ($done.Status -eq 'Archived' -and [IO.File]::Exists($done.Record.Path)) 'Retention did not resume after expiry.'
 
     $paths.Archive = ''
+    $volume = Add-FixtureRecord $config 'volume'
+    $volume.CandidatesAt = $ago
+    $volume.Candidates = @(@{ Id = 'open'; Decision = 'Pending'; SharePath = $record.Candidates[0].SharePath })
+    $null = Save-ClipRecord -Config $config -Record $volume
+    Assert-RecordingError {
+        & (Get-Module Recordings) {
+            param($settings, $key)
+            function Test-RecordingVolume { return $false }
+            Invoke-ClipCleanup -Config $settings -Id $key -Expire { throw 'Expiry ran too soon.' }
+        } $config $volume.Id
+    } 'same volume'
+    Assert-Recording ((Get-ClipRecord -Config $config -Id $volume.Id).Candidates[0].Decision -eq 'Pending') 'A wrong volume closed a review.'
     $dropped = Add-FixtureRecord $config 'dropped'
     $dropped.CandidatesAt = $ago
     $dropped.Candidates = @(@{ Id = 'd'; Decision = 'Drop' })
     $null = Save-ClipRecord -Config $config -Record $dropped
-    $held = Invoke-ClipCleanup -Config $config -Id $dropped.Id
+    $config.Recordings.RemovalEnabled = $false
+    $disabled = Invoke-ClipCleanup -Config $config -Id $dropped.Id
+    Assert-Recording ($disabled.Status -eq 'Skipped' -and [IO.File]::Exists($dropped.Path)) 'Retention bypassed the removal switch.'
+    $config.Recordings.RemovalEnabled = $true
+    $noProof = Invoke-ClipCleanup -Config $config -Id $dropped.Id
+    Assert-Recording ($noProof.Status -eq 'Pending' -and [IO.File]::Exists($dropped.Path)) 'An all-Drop batch bypassed the service.'
+    $calls = [Collections.Generic.List[string]]::new()
+    $held = Invoke-ClipCleanup -Config $config -Id $dropped.Id -Expire {
+        param($item)
+        $calls.Add($item.Id)
+        return $true
+    }
+    Assert-Recording ($calls.Count -eq 1 -and $calls[0] -eq $dropped.Id -and
+        $held.Record.Candidates[0].Decision -eq 'Drop') 'Each retention move needs one service decision. Keep prior Drops.'
     Assert-Recording ($held.Status -eq 'Quarantined' -and [IO.File]::Exists($held.Record.Path)) 'Without an archive, retention must use quarantine.'
+
+    $expired = Add-FixtureRecord $config 'expired'
+    $expired.CandidatesAt = $ago
+    $expired.Candidates = @(@{ Id = 'e'; Decision = 'Expired' })
+    $null = Save-ClipRecord -Config $config -Record $expired
+    $refused = Invoke-ClipCleanup -Config $config -Id $expired.Id -Expire {
+        param($item)
+        $calls.Add($item.Id)
+        return $false
+    }
+    Assert-Recording ($calls.Count -eq 2 -and $calls[1] -eq $expired.Id -and $refused.Status -eq 'Pending' -and
+        [IO.File]::Exists($expired.Path)) 'Local expiry cannot overrule a newer choice.'
 }
 finally { Remove-RecordingFixture $config }
 

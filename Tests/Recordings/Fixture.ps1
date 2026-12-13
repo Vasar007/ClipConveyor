@@ -55,6 +55,14 @@ function Write-FixtureFile {
     return [IO.Path]::GetFullPath($Path)
 }
 
+function Protect-FixtureBin {
+    & (Get-Module Recordings) {
+        $adapter = Get-Command Invoke-RecordingRecycle -CommandType Function -ErrorAction Stop
+        if ($adapter.ModuleName -ne 'Recordings') { throw 'The test cannot isolate the recycle adapter.' }
+        function script:Invoke-RecordingRecycle { throw 'The test needs a recycle double.' }
+    }
+}
+
 function Add-FixtureRecord {
     [CmdletBinding(SupportsShouldProcess)]
     param($Config, [string]$Name)

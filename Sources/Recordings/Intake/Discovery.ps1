@@ -52,11 +52,17 @@ function Get-RecordingInfo {
     $folder = [IO.Path]::GetFileName($directory)
     $rules = $Config.Recordings
     if ((Get-RecordingAccess $rules $folder) -ne 'Allow') { return }
-    if ([IO.Path]::GetFileName($Path) -notmatch $rules.NamePattern) { return }
+    $match = [regex]::Match(
+        [IO.Path]::GetFileName($Path),
+        $rules.NamePattern,
+        'IgnoreCase, CultureInvariant',
+        [timespan]::FromSeconds(1)
+    )
+    if (!$match.Success -or !$match.Groups['saved'].Success) { return }
 
     $culture = [cultureinfo]::InvariantCulture
     $saved = [datetimeoffset]::MinValue
-    if (![datetimeoffset]::TryParseExact($Matches.saved, $rules.SaveTimeFormat, $culture, 'AssumeLocal', [ref]$saved) -or
+    if (![datetimeoffset]::TryParseExact($match.Groups['saved'].Value, $rules.SaveTimeFormat, $culture, 'AssumeLocal', [ref]$saved) -or
         [TimeZoneInfo]::Local.IsInvalidTime($saved.DateTime)) { return }
 
     $day = $saved.Date
@@ -103,6 +109,7 @@ function Find-ClipRecording {
         [Parameter(ParameterSetName = 'Folder')][ValidateNotNullOrEmpty()][string]$Folder
     )
 
+    $ErrorActionPreference = 'Stop'
     $root = $Config.Setup.Paths.Recorder
     $directories = if ($File -or $Folder) {
         $path = Resolve-RecordingDirectory -Config $Config -File $File -Folder $Folder

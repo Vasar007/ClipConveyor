@@ -18,7 +18,7 @@ flowchart TD
     R[Recorder] -->|Approved and stable| L[Library]
     L -->|Remove| Q[Quarantine]
     L -->|Archive| A[Archive]
-    L -->|Retention due| D{Archive configured?}
+    L -->|Retention due| D{"Archive configured?"}
     D -->|Yes| A
     D -->|No| Q
     Q -->|Old enough and interactive| B[Windows Recycle Bin]
@@ -34,6 +34,8 @@ Use PowerShell 7.4 or later. Each command takes the merged configuration
 as `-Config $config`. Under `Setup.Paths`, set absolute paths for
 `Recorder`, `Library`, `Work`, `Quarantine` and `GoldManifest`.
 Set `Archive` to an existing folder or leave it empty.
+For a mounted archive, use a subfolder that exists only on the mounted
+volume. An empty mount point can still exist after a disconnect.
 
 Keep recordings and work files outside Git. Use separate folders
 without links. Put quarantine on the same volume as the library.
@@ -66,6 +68,11 @@ this example allows one recorder folder and changes its library name.
 | `QuarantineDays` | 14 | Count from the move into quarantine. |
 | `RetentionEnabled` | true | Move eligible files when a review expires. |
 | `RetentionDays` | 30 | Count from the completion of the share copies. |
+
+Folder names and the file pattern ignore case. Give folders distinct
+names even on Linux. A pattern match has a one-second timeout.
+On Linux, other programs can ignore file locks. Keep both samples and
+allow time for the recorder to close the file.
 
 ## Protect reference files
 
@@ -121,6 +128,9 @@ Discovery and repair accept `-File` with the original absolute path or
 `-Folder` with the recorder child name or absolute folder path.
 The register keeps `SourcePath` after the move. Intake sorts files by
 game, year, month and day. A taken name gets a numeric suffix.
+Repair keeps the game and day from the original scan. A new Skip
+holds that repair. A missing input and destination give `Busy` with
+reason `Missing`. Other repairs continue.
 The register stores one JSON file per fingerprint under `Work/Recordings`.
 The move log there is `moves.jsonl`.
 
@@ -141,17 +151,28 @@ and `Record`. Report `Unavailable` and `Unverified` to the operator.
   relative path under the archive root. Both work with no candidates.
 - For each Post, keep the share in the work folder and the trim in the
   library. Pass `-VerifyOutput { param($candidate) ... }`. Return only
-  Boolean true after both durations pass the media tests.
+  Boolean true after both durations pass the media tests. Keep both
+  files through recycling. The job tests them again at that point.
 - Set `CandidatesAt` only after all share copies exist. Retention needs
-  at least one candidate, no Post and no raw choice. For pending reviews,
-  use `-Expire { param($record) ... }`. Return only Boolean true after
-  the posting service closes those reviews. The PC saves Expired before
-  it moves the recording.
+  at least one candidate, no Post and no raw choice. Supply
+  `-Expire { param($record) ... }` even when every candidate has a Drop
+  or Expired decision. Return only Boolean true after the service rules
+  out a new decision and closes open reviews. Cleanup saves Expired
+  and the transfer together before movement. A retry of that transfer
+  makes no second call. A stop before the save can repeat the callback.
+  Return true for the same confirmed expiry on a retry.
 - Retention uses the archive if configured. Otherwise it uses quarantine
   when removal is on. An offline archive leaves the file in place.
-- Pass `-Interactive` only in a logged-on Windows session. Local recycling
-  requires a fixed drive. Linux and remote quarantine files stay in place.
-  The module never falls back to a permanent delete for recycling.
+- Pass `-Interactive` only in a logged-on Windows session on a fixed drive.
+  Start PowerShell with `-STA` for the Windows shell. Linux and remote
+  quarantine files stay in place.
+
+The [Windows adapter](../Sources/Recordings/WindowsBin.cs) calls
+[RecycleItem][bin] with the Recycle Bin as its destination.
+It needs a success code and a receipt for the resulting item.
+Cancellation leaves the operation pending. If a stop leaves no file
+and no confirmed result, cleanup returns `Unverified`.
+The adapter has no permanent delete fallback.
 
 ## Recover from errors
 
@@ -162,6 +183,15 @@ It publishes the copy under its final name before removing the source.
 If a transfer stops, restore the destination and run intake repair or
 cleanup again. The register keeps the pending operation. A failed
 comparison keeps the source. If a target conflicts with a pending move,
-preserve both files and resolve the conflict before retrying.
-A hard stop can leave an incomplete `.part` file. The next run keeps
-an unverified partial file separate from the new copy.
+the job can choose a fresh suffix before it saves a hash. After that
+point, compare both files and preserve the matching copy before retrying.
+A hard stop can leave a `.part` file. The next run reuses a complete
+copy after a full comparison. It keeps an incomplete file separate.
+If a staged file fails its saved hash, preserve the source and move
+the damaged partial file aside before retrying.
+
+If you restore a quarantined file to the library, register it there.
+The register sets `RestoreHold` to prevent an old decision from moving it
+again. Clear this field only after a new review of the raw decision.
+
+[bin]: https://learn.microsoft.com/en-us/windows/win32/api/shobjidl_core/nf-shobjidl_core-itransfersource-recycleitem

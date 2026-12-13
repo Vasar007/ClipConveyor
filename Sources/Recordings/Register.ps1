@@ -42,12 +42,26 @@ function Assert-RecordingState {
     $null = ConvertTo-RecordingDate $Record.SavedAt
     if ($null -ne $Record.CandidatesAt) { $null = ConvertTo-RecordingDate $Record.CandidatesAt }
     if ($Record.Path -isnot [string] -or ![IO.Path]::IsPathFullyQualified($Record.Path) -or
+        $Record.Location -isnot [string] -or
+        $Record.Location -cnotmatch '\A(Recorder|Library|Archive|Quarantine|ArchiveQuarantine|Recycled)\z' -or
         $Record.Status -isnot [string] -or !$Record.Status -or
         !(Test-RecordingNumber $Record.Duration) -or $Record.Duration -lt 0 -or
         !(Test-RecordingNumber $Record.Size) -or !$Record.Id.StartsWith("$($Record.Size)-") -or
         $Record.Candidates -isnot [array] -or
-        ($Record.RawDecision -and $Record.RawDecision -notin 'Keep', 'Remove', 'Archive')) {
+        ($null -ne $Record.RawDecision -and
+            ($Record.RawDecision -isnot [string] -or $Record.RawDecision -cnotmatch '\A(Keep|Remove|Archive)\z'))) {
         throw 'Invalid recording fields.'
+    }
+    if ($null -ne $Record.Transfer) {
+        $pending = $Record.Transfer
+        if ($pending -isnot [Collections.IDictionary] -or
+            $pending.Action -isnot [string] -or $pending.Action -cnotmatch '\A(Intake|Archive|Quarantine)\z' -or
+            $pending.Mode -isnot [string] -or $pending.Mode -cnotmatch '\A(Copy|Move)\z' -or
+            $pending.Target -isnot [string] -or $pending.Token -isnot [string] -or
+            $pending.Token -cnotmatch '\A[a-f0-9]{32}\z' -or $pending.Rename -isnot [bool] -or
+            ($null -ne $pending.Hash -and ($pending.Hash -isnot [string] -or $pending.Hash -cnotmatch '\A[a-f0-9]{64}\z'))) {
+            throw 'Invalid transfer fields.'
+        }
     }
 }
 
@@ -58,6 +72,7 @@ function Get-ClipRecord {
         [string]$Id
     )
 
+    $ErrorActionPreference = 'Stop'
     $store = Get-RecordingStore $Config
     if ($PSBoundParameters.ContainsKey('Id')) {
         Assert-RecordingKey $Id
@@ -111,10 +126,11 @@ function Save-ClipRecord {
         [Parameter(Mandatory)][Collections.IDictionary]$Record
     )
 
+    $ErrorActionPreference = 'Stop'
     Assert-RecordingState $Record
     $current = Get-ClipRecord -Config $Config -Id $Record.Id
     if (!$current) { throw 'Register the recording before you save a step.' }
-    foreach ($field in 'Path', 'Location', 'Game', 'SourcePath', 'SavedAt', 'QuarantinedAt') {
+    foreach ($field in 'Path', 'Location', 'Game', 'SourcePath', 'SavedAt', 'QuarantinedAt', 'RecycleIntent') {
         if (![object]::Equals($current[$field], $Record[$field])) {
             throw 'The recording changed location. Read its current state.'
         }
@@ -141,14 +157,30 @@ function Register-ClipRecording {
         [Parameter(Mandatory)][string]$SavedAt
     )
 
+    $ErrorActionPreference = 'Stop'
     Assert-RecordingPath $Path -Root $Config.Setup.Paths.Library
     Assert-RecordingName $Game
     $null = ConvertTo-RecordingDate $SavedAt
     $id = Get-ClipFingerprint -Config $Config -Path $Path
     $existing = Get-ClipRecord -Config $Config -Id $id
     if ($existing) {
-        if ($existing.Location -eq 'Library' -and !$existing.Transfer -and ![IO.File]::Exists($existing.Path) -and
-            $PSCmdlet.ShouldProcess($id, 'Record the new library path')) {
+        if ($existing.Location -notin 'Library', 'Quarantine', 'Recycled' -or $existing.Transfer -or
+            [IO.Path]::GetRelativePath($existing.Path, $Path) -eq '.') { return $existing }
+        $restore = $existing.Location -ne 'Library'
+        $root = if ($restore) { $Config.Setup.Paths.Quarantine } else { $Config.Setup.Paths.Library }
+        Assert-RecordingPath $existing.Path -Root $root
+        $previous = [IO.FileInfo]::new($existing.Path)
+        if ($previous.Exists -and $previous.Length -eq $existing.Size -and
+            (Get-ClipFingerprint -Config $Config -Path $existing.Path) -ceq $id) { return $existing }
+
+        if ($PSCmdlet.ShouldProcess($id, 'Record the new library path')) {
+            if ($restore) {
+                $existing.Location = 'Library'
+                $existing.Status = 'Restored'
+                $existing.RestoreHold = $true
+                $existing.Remove('QuarantinedAt')
+                $existing.Remove('RecycleIntent')
+            }
             $existing.Path = [IO.Path]::GetFullPath($Path)
             Write-RecordingState $Config $existing
         }

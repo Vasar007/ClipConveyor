@@ -15,14 +15,16 @@ function Get-RecordingAction {
     if ($rules.RemovalEnabled -isnot [bool] -or $rules.RetentionEnabled -isnot [bool]) {
         throw 'Use Boolean values for the removal and retention switches.'
     }
+    if ($Record.RawDecision -eq 'Keep' -or $Record.RestoreHold) { return 'None' }
     if ($Record.Location -in 'Quarantine', 'ArchiveQuarantine') {
+        if ($Record.RawDecision -eq 'Archive') { return 'None' }
         if ($rules.RemovalEnabled -and (Test-RecordingAge $Record.QuarantinedAt $rules.QuarantineDays)) {
             return 'Recycle'
         }
         return 'None'
     }
 
-    if ($Record.Location -notin 'Library', 'Archive' -or $Record.RawDecision -eq 'Keep') { return 'None' }
+    if ($Record.Location -notin 'Library', 'Archive') { return 'None' }
     if ($Record.RawDecision -eq 'Remove') {
         if ($rules.RemovalEnabled) { return 'Quarantine' }
         return 'None'
@@ -34,7 +36,7 @@ function Get-RecordingAction {
         !(Test-RecordingAge $Record.CandidatesAt $rules.RetentionDays)) {
         return 'None'
     }
-    if ($Config.Setup.Paths.Archive) { return 'Archive' }
+    if ($Record.Transfer.Action -eq 'Archive' -or (!$Record.Transfer -and $Config.Setup.Paths.Archive)) { return 'Archive' }
     if ($rules.RemovalEnabled) { return 'Quarantine' }
     return 'None'
 }
@@ -72,22 +74,22 @@ function Close-RecordingCandidate {
     param($Config, $Record, [scriptblock]$Expire)
 
     $pending = @($Record.Candidates | Where-Object Decision -EQ 'Pending')
-    if (!$pending.Count) { return $true }
-    if ($Record.RawDecision -or !$Expire) { return $false }
+    if ($Record.RawDecision) { return !$pending.Count }
+    if (!$Expire) { return $false }
     foreach ($candidate in $pending) {
         if (!(Test-RecordingOutput $candidate.SharePath $Config.Setup.Paths.Work $Record.Path)) {
             return $false
         }
     }
 
-    # The service must reject new taps before the PC can release the raw file.
+    # Even an all-Drop batch can race a new raw decision on the service.
     $closed = & $Expire $Record
     if ($closed -isnot [bool] -or !$closed) { return $false }
     foreach ($candidate in $pending) {
         $candidate.Decision = 'Expired'
         $candidate.Actor = 'Job'
     }
-    Write-RecordingState $Config $Record
+    # The caller saves these decisions together with the transfer intent.
     return $true
 }
 
@@ -96,12 +98,44 @@ function Invoke-RecordingRecycle {
 
     if (!$IsWindows -or ![Environment]::UserInteractive -or
         [Diagnostics.Process]::GetCurrentProcess().SessionId -eq 0 -or
+        [Threading.Thread]::CurrentThread.GetApartmentState() -ne 'STA' -or
         $Path.StartsWith('\\') -or [IO.DriveInfo]::new($Path).DriveType -ne 'Fixed') {
         return $false
     }
 
-    [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteFile($Path, 'OnlyErrorDialogs', 'SendToRecycleBin', 'ThrowException')
-    return $true
+    Assert-RecordingPath $Path
+    if (!('ClipConveyor.Recordings.WindowsBin' -as [type])) {
+        Add-Type -LiteralPath "$PSScriptRoot/WindowsBin.cs"
+    }
+    return [ClipConveyor.Recordings.WindowsBin]::TryRecycle($Path)
+}
+
+function Complete-RecordingRecycle {
+    param($Config, $Record)
+
+    if (!(Get-RecordingSample $Record.Path)) { return 'Pending' }
+    if (!$Record.RecycleIntent) {
+        $Record.RecycleIntent = [guid]::NewGuid().ToString('N')
+        Write-RecordingState $Config $Record
+    }
+
+    # Recheck the file after the duration probe and before the bin call.
+    Assert-RecordingContent $Config $Record $Record.Path
+    if (Test-RecordingProtected -Config $Config -Id $Record.Id) { return 'Protected' }
+    $receipt = Invoke-RecordingRecycle $Record.Path
+    if ($receipt -isnot [bool] -or !$receipt) {
+        if (![IO.File]::Exists($Record.Path)) { return 'Unverified' }
+        $Record.Remove('RecycleIntent')
+        Write-RecordingState $Config $Record
+        return 'Pending'
+    }
+    if ([IO.File]::Exists($Record.Path)) { return 'Unverified' }
+    Write-RecordingEvent $Config $Record 'Recycle' 'Move' 0 $Record.RecycleIntent
+    $Record.Remove('RecycleIntent')
+    $Record.Location = 'Recycled'
+    $Record.Status = 'Recycled'
+    Write-RecordingState $Config $Record
+    return 'Recycled'
 }
 
 function Invoke-ClipCleanup {
@@ -115,6 +149,7 @@ function Invoke-ClipCleanup {
         [switch]$Interactive
     )
 
+    $ErrorActionPreference = 'Stop'
     $record = Get-ClipRecord -Config $Config -Id $Id
     if (!$record) { throw 'Unknown recording key.' }
     foreach ($candidate in $record.Candidates) {
@@ -150,7 +185,15 @@ function Invoke-ClipCleanup {
     }
     Assert-RecordingPath $record.Path -Root $paths[$record.Location]
     Assert-RecordingFolder ([IO.Path]::GetDirectoryName($record.Path))
-    if (!$record.Transfer -or [IO.File]::Exists($record.Path)) {
+    if (!$record.Transfer -and ![IO.File]::Exists($record.Path)) {
+        $result.Status = if ($record.RecycleIntent) { 'Unverified' } else { 'Unavailable' }
+        return $result
+    }
+    if ([IO.File]::Exists($record.Path)) {
+        if (!(Get-RecordingSample $record.Path)) {
+            $result.Status = 'Pending'
+            return $result
+        }
         Assert-RecordingContent $Config $record $record.Path
     }
     if (!(Test-RecordingApproval $Config $record $VerifyOutput)) {
@@ -159,19 +202,15 @@ function Invoke-ClipCleanup {
     }
 
     if ($action -eq 'Recycle') {
-        $result.Status = 'Pending'
-        if ((Get-RecordingSample $record.Path) -and (Invoke-RecordingRecycle $record.Path)) {
-            $record.Location = 'Recycled'
-            $record.Status = 'Recycled'
-            Write-RecordingState $Config $record
-            Write-RecordingEvent $Config $record $action 'Move' 0
-            $result.Status = 'Recycled'
-        }
+        $result.Status = Complete-RecordingRecycle $Config $record
         return $result
     }
 
     if (!$record.Transfer) {
-        $null = Get-RecordingTarget $Config $record $action 0
+        $destination = Get-RecordingTarget $Config $record $action 0
+        if ($action -eq 'Quarantine') {
+            Assert-QuarantineVolume $record.Path ([IO.Path]::GetDirectoryName($destination))
+        }
         if (!(Close-RecordingCandidate $Config $record $Expire)) {
             $result.Status = 'Pending'
             return $result

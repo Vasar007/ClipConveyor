@@ -12,7 +12,7 @@ function Assert-RecordingPath {
     param($Path, $Root)
 
     if ($Path -isnot [string] -or ![IO.Path]::IsPathFullyQualified($Path) -or
-        $Path -match '^[\\/]{2}[?.][\\/]|(?:^|[\\/])\.{1,2}(?:[\\/]|$)' -or
+        $Path -match '^[\\/](?:[\\/][?.]|\?\?)[\\/]|(?:^|[\\/])\.{1,2}(?:[\\/]|$)' -or
         (!$IsWindows -and $Path -match '\\|^//')) {
         throw 'Use an absolute path without device names or relative segments.'
     }
@@ -117,6 +117,8 @@ function Write-RecordingJson {
             $stream.Flush($true)
         }
         finally { $stream.Dispose() }
+        # A case-sensitive caller can supply keys that differ only by case.
+        $null = Read-RecordingJson $temporary
         [IO.File]::Move($temporary, $Path, !$CreateOnly)
     }
     finally {
@@ -143,6 +145,7 @@ function Get-ClipFingerprint {
         [Parameter(Mandatory)][Collections.IDictionary]$Config
     )
 
+    $ErrorActionPreference = 'Stop'
     Assert-RecordingPath $Path
     $manifest = $Config.Setup.Paths.GoldManifest
     if ($manifest -and [IO.Path]::GetFullPath($Path) -eq [IO.Path]::GetFullPath($manifest)) {

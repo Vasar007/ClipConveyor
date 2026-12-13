@@ -30,6 +30,7 @@ try {
     Assert-Recording ($saved -is [hashtable]) 'Save must return one record.'
     $new = [IO.Path]::GetFullPath("$($paths.Library)/renamed.mp4")
     [IO.File]::Move($first.Path, $new)
+    [IO.File]::WriteAllText($first.Path, 'reuse')
     $same = Register-ClipRecording -Config $config -Path $new -Game Arena -SavedAt $first.SavedAt
     Assert-Recording ($same.Id -ceq $first.Id -and $same.Path -ceq $new) 'A rename must keep the original key.'
     $read = Get-ClipRecord -Config $config -Id $same.Id
@@ -40,6 +41,12 @@ try {
         $read.Extra.Active -and $read.Extra.Contains('Label')) 'The register lost decision data or extra fields.'
     Assert-Recording (@(Get-ClipRecord -Config $config).Count -eq 2) 'A rename created a second record.'
     Assert-RecordingError { Save-ClipRecord -Config $config -Record $first } 'location'
+    foreach ($badChoice in @(('Rem' + [char]0xAD + 'ove'), $false, 0, 'Unknown')) {
+        $read.RawDecision = $badChoice
+        Assert-RecordingError { Save-ClipRecord -Config $config -Record $read } 'decision|fields'
+    }
+    $read.RawDecision = 'Keep'
+    Assert-Recording ([IO.File]::ReadAllText($first.Path) -ceq 'reuse') 'Registration must preserve replacement content.'
     Assert-RecordingError { Get-ClipRecord -Config $config -Id '../outside' } 'key'
     Assert-RecordingError { Register-ClipRecording -Config $config -Path $new -Game '../unsafe' -SavedAt $first.SavedAt } 'safe'
     Assert-RecordingError { Register-ClipRecording -Config $config -Path $new -Game Arena -SavedAt '2040-04-12T08:30:00' } 'offset'
@@ -50,7 +57,18 @@ try {
     Assert-RecordingError { Save-ClipRecord -Config $config -Record $read } 'fields'
     $good = Get-ClipRecord -Config $config -Id $first.Id
     Assert-Recording ($good.Duration -eq 14.5) 'An invalid update replaced good state.'
+    $good.Extra = ConvertFrom-Json '{"Tag":"one","tag":"two"}' -AsHashtable
+    Assert-RecordingError { Save-ClipRecord -Config $config -Record $good } 'Duplicate'
+    $good = Get-ClipRecord -Config $config -Id $first.Id
+    Assert-Recording ($good.Extra.Active) 'A case collision overwrote readable state.'
     $state = [IO.Path]::Combine($paths.Work, 'Recordings', "$($first.Id).json")
+    $good.Location = 'Lib' + [char]0xAD + 'rary'
+    [IO.File]::WriteAllText($state, (ConvertTo-Json -InputObject $good -Depth 10))
+    Assert-RecordingError { Get-ClipRecord -Config $config -Id $first.Id } 'fields'
+    $good.Location = 'Library'
+    $good.RawDecision = 'Rem' + [char]0xAD + 'ove'
+    [IO.File]::WriteAllText($state, (ConvertTo-Json -InputObject $good -Depth 10))
+    Assert-RecordingError { Get-ClipRecord -Config $config -Id $first.Id } 'decision|fields'
     [IO.File]::WriteAllText($state, '{"Id":"x","id":"y"}')
     Assert-RecordingError { Get-ClipRecord -Config $config -Id $first.Id } 'Duplicate'
 }

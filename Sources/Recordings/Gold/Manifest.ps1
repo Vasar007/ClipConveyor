@@ -114,6 +114,7 @@ function New-ClipGoldManifest {
         [switch]$AcknowledgeEmpty
     )
 
+    $ErrorActionPreference = 'Stop'
     $target = $Config.Setup.Paths.GoldManifest
     Assert-RecordingPath -Path $target
     if ([IO.File]::Exists($target)) { throw 'The gold manifest already exists.' }
@@ -157,6 +158,7 @@ function Test-ClipGoldManifest {
         [switch]$Full
     )
 
+    $ErrorActionPreference = 'Stop'
     $manifest = Read-ClipGoldManifest -Config $Config
     $pending = @{}
     $sizes = @{}
@@ -202,6 +204,7 @@ function Remove-ClipGoldEntry {
         [switch]$AcknowledgeEmpty
     )
 
+    $ErrorActionPreference = 'Stop'
     $manifest = Read-ClipGoldManifest -Config $Config
     $keep = @($manifest.Entries | Where-Object { !$_.Id.Equals($Id) })
     if ($keep.Length -eq $manifest.Entries.Length) { throw 'Unknown gold entry ID.' }

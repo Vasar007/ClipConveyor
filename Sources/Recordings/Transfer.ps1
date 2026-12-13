@@ -2,12 +2,22 @@ function Test-RecordingVolume {
     param([string]$Source, [string]$Folder)
 
     if ($IsWindows) {
-        return [IO.Path]::GetPathRoot($Source) -eq [IO.Path]::GetPathRoot($Folder)
+        return [string]::Equals([IO.Path]::GetPathRoot($Source), [IO.Path]::GetPathRoot($Folder), 'OrdinalIgnoreCase')
     }
 
     $from = (Get-Item -LiteralPath $Source -Force).UnixStat.DeviceId
     $to = (Get-Item -LiteralPath $Folder -Force).UnixStat.DeviceId
     return ($null -ne $from -and $from -eq $to)
+}
+
+function Assert-QuarantineVolume {
+    param([string]$Source, [string]$Folder)
+
+    $parent = [IO.DirectoryInfo]::new($Folder)
+    while ($parent -and !$parent.Exists) { $parent = $parent.Parent }
+    if (!$parent -or !(Test-RecordingVolume $Source $parent.FullName)) {
+        throw 'Quarantine must be on the same volume as the recording.'
+    }
 }
 
 function Get-RecordingTarget {
@@ -28,12 +38,14 @@ function Get-RecordingTarget {
     switch ($Action) {
         'Intake' {
             if ($Record.Location -ne 'Recorder') { throw 'Intake needs a recorder file.' }
-            $info = Get-RecordingInfo -Config $Config -Path $source
-            if (!$info -or $info.Game -cne $Record.Game -or $info.SavedAt -cne $Record.SavedAt) {
-                throw 'The recorder file no longer matches an approved folder and save time.'
+            $directory = Resolve-RecordingDirectory -Config $Config -File $source
+            $original = [IO.Path]::GetFileName($directory)
+            if ((Get-RecordingAccess $Config.Recordings $original) -ne 'Allow' -or
+                $Record.IntakeDay -isnot [string] -or $Record.IntakeDay -notmatch '\A[0-9]{4}/[0-9]{2}/[0-9]{2}\z') {
+                throw 'The recorder needs an approved folder and a session date.'
             }
             $root = $paths.Library
-            $folder = [IO.Path]::Combine($root, $info.Game, $info.Day)
+            $folder = [IO.Path]::Combine($root, $Record.Game, $Record.IntakeDay)
         }
         'Archive' {
             if ($Record.Location -ne 'Library') { throw 'Archive needs a library file.' }
@@ -88,10 +100,18 @@ function Write-RecordingCopy {
     Assert-RecordingPath $partial -Root $folder
 
     # A previous process can stop after the copy and before the rename.
+    if ([IO.File]::Exists($partial) -and !$move.Hash -and [IO.FileInfo]::new($partial).Length -eq $Record.Size) {
+        $digest = Get-RecordingHash $source
+        if ((Get-RecordingHash $partial) -ceq $digest) {
+            $move.Hash = $digest
+            Write-RecordingState $Config $Record
+        }
+    }
     if ([IO.File]::Exists($partial) -and $move.Hash) {
         if ((Get-RecordingHash $partial) -cne $move.Hash -or (Get-RecordingHash $source) -cne $move.Hash) {
             throw 'The unfinished copy changed. The source stays in place.'
         }
+        [IO.File]::SetLastWriteTimeUtc($partial, [IO.File]::GetLastWriteTimeUtc($source))
         [IO.File]::Move($partial, $target)
         return
     }
@@ -113,6 +133,7 @@ function Write-RecordingCopy {
             }
             finally { $writer.Dispose() }
 
+            [IO.File]::SetLastWriteTimeUtc($partial, [IO.File]::GetLastWriteTimeUtc($source))
             $hash = Get-RecordingHash $source
             if ((Get-RecordingHash $partial) -cne $hash) {
                 throw 'The copy differs from the recording. The source stays in place.'
@@ -129,11 +150,16 @@ function Write-RecordingCopy {
 }
 
 function Write-RecordingEvent {
-    param($Config, $Record, $Action, $Mode, $Suffix)
+    param($Config, $Record, $Action, $Mode, $Suffix, [string]$Operation)
 
     $log = [IO.Path]::Combine((Get-RecordingStore $Config), 'moves.jsonl')
     Assert-RecordingPath $log
+    if ($Operation -cnotmatch '\A[a-f0-9]{32}\z') { throw 'Invalid operation key.' }
+    if ([IO.File]::Exists($log) -and (Select-String -LiteralPath $log -SimpleMatch -Pattern $Operation -Quiet)) {
+        return
+    }
     $entry = @{
+        Operation = $Operation
         At = [DateTimeOffset]::UtcNow.ToString('o')
         Id = $Record.Id
         Action = $Action
@@ -144,7 +170,7 @@ function Write-RecordingEvent {
 }
 
 function Initialize-RecordingTransfer {
-    param($Config, $Record, $Action, $Mode)
+    param($Config, $Record, $Action, $Mode, [switch]$Restart)
 
     $index = 0
     do {
@@ -166,15 +192,49 @@ function Initialize-RecordingTransfer {
         Token = [guid]::NewGuid().ToString('N')
         Rename = $rename
     }
-    Write-RecordingState $Config $Record -CreateOnly:($Action -eq 'Intake')
+    Write-RecordingState $Config $Record -CreateOnly:($Action -eq 'Intake' -and !$Restart)
+}
+
+function Confirm-RecordingCopy {
+    param($Config, $Record, [bool]$RemoveSource)
+
+    $move = $Record.Transfer
+    $destination = [IO.File]::OpenRead($move.Target)
+    $original = $null
+    try {
+        if ($RemoveSource) {
+            $original = [IO.File]::OpenRead($Record.Path)
+            $writeTime = [IO.File]::GetLastWriteTimeUtc($original.SafeFileHandle)
+            if ((Get-RecordingHash $Record.Path) -cne $move.Hash) {
+                throw 'The source changed. Both files stay in place.'
+            }
+        }
+        if (!$move.Hash -or (Get-RecordingHash $move.Target) -cne $move.Hash) {
+            throw 'The final copy differs from the original.'
+        }
+        if ($RemoveSource) {
+            # On Linux a file name can change even with a read handle open.
+            Assert-RecordingContent $Config $Record $Record.Path
+            if ([IO.File]::GetLastWriteTimeUtc($Record.Path) -ne $writeTime -or
+                (Test-RecordingProtected -Config $Config -Id $Record.Id) -or ![IO.File]::Exists($move.Target)) {
+                throw 'The source changed, needs protection or lost its destination.'
+            }
+            $original.Dispose()
+            $original = $null
+            [IO.File]::Delete($Record.Path)
+        }
+    }
+    finally {
+        if ($original) { $original.Dispose() }
+        $destination.Dispose()
+    }
 }
 
 function Complete-RecordingTransfer {
     param($Config, $Record, [string]$Action)
 
     $move = $Record.Transfer
-    if ($move.Action -ne $Action -or $move.Mode -notin 'Move', 'Copy' -or
-        $move.Token -cnotmatch '\A[a-f0-9]{32}\z' -or $move.Rename -isnot [bool] -or
+    if ($move.Action -ne $Action -or
         ($Action -ne 'Intake' -and $move.Mode -ne 'Move') -or
         ($move.Rename -and ($Action -eq 'Archive' -or $move.Mode -eq 'Copy')) -or
         (!$move.Rename -and $Action -eq 'Quarantine')) {
@@ -183,13 +243,19 @@ function Complete-RecordingTransfer {
 
     $source = $Record.Path
     $target = Get-RecordingTarget $Config $Record $Action $move.Suffix
-    if ($target -cne $move.Target) { throw 'The transfer target changed.' }
+    if (!$target.Equals($move.Target, [StringComparison]::Ordinal)) { throw 'The transfer target changed.' }
     $exists = [IO.File]::Exists($source)
     if ($exists) { Assert-RecordingContent $Config $Record $source }
     if ($move.Mode -eq 'Move' -and (Test-RecordingProtected -Config $Config -Id $Record.Id)) {
         throw 'The transfer would move a protected recording.'
     }
 
+    if ($exists -and [IO.Path]::Exists($target) -and !$move.Hash) {
+        # A different file can take a name after we record the intent.
+        Initialize-RecordingTransfer $Config $Record $Action $move.Mode -Restart
+        $move = $Record.Transfer
+        $target = $move.Target
+    }
     if (![IO.File]::Exists($target)) {
         if (!$exists) { throw 'Neither the source nor the target is available.' }
         if ($move.Rename) {
@@ -204,16 +270,7 @@ function Complete-RecordingTransfer {
 
     Assert-RecordingContent $Config $Record $target
     if (!$move.Rename) {
-        if (!$move.Hash -or (Get-RecordingHash $target) -cne $move.Hash) {
-            throw 'The final copy differs from the original.'
-        }
-        if ($exists -and $move.Mode -eq 'Move') {
-            if ((Get-RecordingHash $source) -cne $move.Hash -or
-                (Test-RecordingProtected -Config $Config -Id $Record.Id)) {
-                throw 'The source changed or needs protection. Both files stay in place.'
-            }
-            [IO.File]::Delete($source)
-        }
+        Confirm-RecordingCopy $Config $Record ($exists -and $move.Mode -eq 'Move')
     }
     $Record.Path = $target
     switch ($Action) {
@@ -231,8 +288,9 @@ function Complete-RecordingTransfer {
             $Record.QuarantinedAt = [DateTimeOffset]::UtcNow.ToString('o')
         }
     }
+    # A retry can use the pending token until both writes finish.
+    Write-RecordingEvent $Config $Record $Action $move.Mode $move.Suffix $move.Token
     $Record.Remove('Transfer')
     Write-RecordingState $Config $Record
-    Write-RecordingEvent $Config $Record $Action $move.Mode $move.Suffix
     return $Record
 }
