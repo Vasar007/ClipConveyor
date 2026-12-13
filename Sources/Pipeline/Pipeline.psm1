@@ -192,14 +192,15 @@ function Get-ClipPendingCount {
     foreach ($raw in $Run.Records.Values) {
         if ($raw.Status -eq 'Trimmed') { continue }
         if ($raw.Status -in 'Imported', 'Importing', 'AwaitingProcess', 'OverBudget', 'Judging', 'Ready' -or
-            $raw['Transfer'] -or $raw['RecycleHold'] -or $Run.PendingStock.Contains($raw.Id) -or
+            $raw['Transfer'] -or $raw['RecycleHold'] -or
             ($raw.RawDecision -in 'Remove', 'Archive' -and
                 $raw.Status -notin 'Archived', 'Quarantined', 'Recycled')) {
             $count++
             continue
         }
         foreach ($candidate in $raw.Candidates) {
-            if ($candidate.Decision -eq 'Pending' -or
+            if ($candidate.Decision -eq 'Pending' -or $Run.PendingStock.Contains("$($raw.Id)/$($candidate.Id)") -or
+                ($candidate.Decision -in 'Drop', 'Expired' -and $candidate.SharePath) -or
                 ($candidate.Decision -eq 'Post' -and !$candidate['QueueStatus'] -and $raw['Flow'] -eq 'Review')) {
                 $count++
                 break
@@ -218,6 +219,22 @@ function Copy-ClipConfiguration {
     return $copy
 }
 
+function Test-ClipDiskReceipt {
+    param([IDictionary] $Run)
+
+    $lastRun = Join-Path $Run.Root 'last-run.json'
+    if ($Run.Ready -or ![File]::Exists($lastRun)) { return $false }
+    try {
+        Assert-ClipLocalPath $lastRun
+        $last = ConvertFrom-Json -InputObject ([File]::ReadAllText($lastRun)) -AsHashtable
+        return $last['Reason'] -eq 'Disk' -and $last['Alert'] -in 'Sent', 'AlreadySent'
+    }
+    catch {
+        $Run.Report.PreviousReport = 'Unreadable'
+        return $false
+    }
+}
+
 function Send-ClipRunAlert {
     param([IDictionary] $Run)
 
@@ -225,16 +242,11 @@ function Send-ClipRunAlert {
     if ($result.Alert -ne 'None') { return }
     $reason = if ($result.Reason -in 'Disk', 'OverBudget', 'ArchiveUnavailable') { $result.Reason }
         else { 'Failed' }
+    if ($reason -eq 'Disk' -and (Test-ClipDiskReceipt $Run)) {
+        $result.Alert = 'AlreadySent'
+        return
+    }
     try {
-        $lastRun = Join-Path $Run.Root 'last-run.json'
-        if ($reason -eq 'Disk' -and !$Run.Ready -and [File]::Exists($lastRun)) {
-            Assert-ClipLocalPath $lastRun
-            $last = ConvertFrom-Json -InputObject ([File]::ReadAllText($lastRun)) -AsHashtable
-            if ($last['Reason'] -eq 'Disk' -and $last['Alert'] -in 'Sent', 'AlreadySent') {
-                $result.Alert = 'AlreadySent'
-                return
-            }
-        }
         $alert = Send-ClipFailure -Config $Run.Config -RunId $result.RunId -Role $result.Role -Reason $reason
         if ($alert.Status -ne 'Sent') { throw 'The failure message has no receipt.' }
         $result.Alert = 'Sent'
@@ -287,7 +299,10 @@ function Invoke-ClipPipeline {
     $roleName = if ($Role -eq 'PC') { 'PC' } else { 'Service' }
     $scope = @{}
     if ($File) { $scope.File = $File }
-    if ($Folder) { $scope.Folder = $Folder }
+    if ($Folder) {
+        $full = [Path]::GetFullPath($Folder, $Config.Setup.Paths.Recorder)
+        $scope.Folder = [Path]::TrimEndingDirectorySeparator($full)
+    }
     $result = @{
         RunId = [guid]::NewGuid().ToString('N')
         Time = [DateTimeOffset]::Now.ToString('o')

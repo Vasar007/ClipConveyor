@@ -88,6 +88,17 @@ try {
         throw 'A folder run must not erase the last full count from the report.'
     }
     $test.Snapshot.StockFull = $false
+    $test.Block = 'Process'
+    $pause = Invoke-RunFixture $case
+    if ($pause.Status -ne 'Paused' -or $pause.Pending -ne 1) { throw 'A pause lost the pending upload.' }
+    $test.Block = ''
+    $test.Crash = 'Queue'
+    $failure = Invoke-RunFixture $case
+    if ($failure.Status -ne 'Failed' -or $failure.Pending -ne 1 -or
+        (Get-ClipUsageReport -Config $case.Config).Pending -ne 1) {
+        throw 'A failed stock transfer must remain pending in the report.'
+    }
+    $test.Crash = ''
     $next = Invoke-RunFixture $case
     if ($next.Status -ne 'Complete' -or $next.Pending -or
         @($test.Calls -like 'Queue *').Count -ne 1 -or $test.Calls.Contains('Trim')) {

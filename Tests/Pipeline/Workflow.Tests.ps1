@@ -73,6 +73,11 @@ try {
     if ($skipped.Pending -ne 0 -or $record.Status -ne 'Skipped' -or $test.Calls.Contains('Judge')) {
         throw 'A skipped recording must leave the pending count without judging.'
     }
+    $null = Add-RunInput $case 'last'
+    $relative = Invoke-RunFixture $case -Folder ('Arena' + [IO.Path]::DirectorySeparatorChar)
+    if ($relative.Status -ne 'Complete' -or !$test.Calls.Contains('Import')) {
+        throw 'A relative folder with a trailing separator must reach discovery.'
+    }
 }
 finally { Clear-RunFixture $case }
 

@@ -233,6 +233,12 @@ function Invoke-ClipBatch {
         if ($Run.Flow -eq 'Manual') {
             if ($candidate.Id -cnotin $Run.Config.Pipeline.ApprovedIds) { continue }
             if ($candidate['TrimHash'] -and !$candidate['TrimStage'] -and [File]::Exists($candidate.TrimPath)) {
+                if (!(Test-ClipCapacity $Run $Raw)) { return }
+                Assert-ClipOutputPath $Run $candidate.TrimPath Trim
+                if ((Get-FileHash -LiteralPath $candidate.TrimPath -Algorithm SHA256).Hash -ne $candidate.TrimHash) {
+                    $Run.Report.Reason = 'OutputUnverified'
+                    throw 'The manual trim changed. Keep the replacement for inspection.'
+                }
                 continue
             }
             $candidate.Decision = 'Post'

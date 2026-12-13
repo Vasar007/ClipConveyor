@@ -125,10 +125,18 @@ try {
         throw 'The review workflow must pass the configured intake mode.'
     }
     $test.Snapshot.Raws = @(@{ Id = $raw.Id; RawDecision = $null; Candidates = @(Get-TestDrop $raw) })
+    $test.Block = 'Process'
+    $paused = Invoke-RunFixture $case
+    if ($paused.Status -ne 'Paused' -or $paused.Pending -ne 1 -or
+        ![IO.File]::Exists($raw.Candidates[0].SharePath) -or ![IO.File]::Exists($raw.Candidates[1].SharePath)) {
+        throw 'Two pending discards must count as one recording during a pause.'
+    }
+    $test.Block = ''
     $test.Expire = $true
     $test.Protected = $true
     $protected = Invoke-RunFixture $case -File $source
-    if ($protected.Status -ne 'Complete' -or $test.Calls.Contains('Expire') -or $test.Calls.Contains('Move')) {
+    if ($protected.Status -ne 'Complete' -or $protected.Pending -or
+        $test.Calls.Contains('Expire') -or $test.Calls.Contains('Move')) {
         throw 'A protected recording cannot start retention.'
     }
     $test.Protected = $false
@@ -153,12 +161,33 @@ try {
     $null = Invoke-RunFixture $case
     $raw = Read-RunRecord $case
     $raw.RawDecision = 'Archive'
-    $raw.Transfer = @{ Action = 'Archive' }
+    $target = Join-Path $case.Root.FullName 'completed-transfer'
+    $raw.Transfer = @{ Action = 'Archive'; Target = $target }
+    foreach ($candidate in $raw.Candidates) {
+        $candidate.Decision = 'Drop'
+        $candidate.SharePath = $null
+    }
     Import-Module "$($case.Root.FullName)/test checkout/Sources/Recordings/Recordings.psm1" -Scope Local
     $null = Save-ClipRecord -Config $case.Config -Record $raw
     $result = Invoke-RunFixture $case
     if ($result.Reason -ne 'DecisionUnavailable' -or $case.Config.Test.Calls.Contains('Move')) {
         throw 'A transfer plan alone cannot authorize an archive move while the source still exists.'
+    }
+    $test = $case.Config.Test
+    $remote = @(Get-TestDrop $raw)
+    $remote[0].Decision = 'Post'
+    $remote[0].MessageId = $raw.Candidates[0].MessageId
+    $test.Snapshot.Raws = @(@{ Id = $raw.Id; RawDecision = 'Archive'; Candidates = $remote })
+    $conflict = Invoke-RunFixture $case
+    if ($conflict.Reason -ne 'DecisionUnavailable' -or $test.Calls.Contains('Move') -or ![IO.File]::Exists($raw.Path)) {
+        throw 'Matching IDs with a conflicting Post must not authorize the old transfer.'
+    }
+    $test.Snapshot.Raws = @()
+    [IO.File]::Move($raw.Path, $target)
+    $finished = Invoke-RunFixture $case
+    if ($finished.Status -ne 'Complete' -or (Read-RunRecord $case).Status -ne 'Archived' -or
+        ![IO.File]::Exists($target)) {
+        throw 'The target of a completed move must allow the last state write.'
     }
 }
 finally { Clear-RunFixture $case }

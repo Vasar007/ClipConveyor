@@ -9,6 +9,10 @@ function Receive-ClipSnapshot {
     foreach ($row in $snapshot.Raws) {
         $Run.Reviews.Add($row.Id, $row)
     }
+    $Run.PendingStock.Clear()
+    foreach ($entry in $snapshot.Queue) {
+        if (!$entry.Stocked) { $null = $Run.PendingStock.Add("$($entry.RawId)/$($entry.Id)") }
+    }
     Write-ClipTapUsage -Config $Run.Config -Role PC -Events $snapshot.Events
     return $snapshot
 }
@@ -101,7 +105,9 @@ function Submit-ClipPost {
     }
     $Candidate.QueueStatus = $receipt.Status
     $Candidate.Stocked = $receipt.Stocked
-    if ($receipt.Status -eq 'Queued' -and !$receipt.Stocked) { $null = $Run.PendingStock.Add($Raw.Id) }
+    $key = "$($Raw.Id)/$($Candidate.Id)"
+    if ($receipt.Status -eq 'Queued' -and !$receipt.Stocked) { $null = $Run.PendingStock.Add($key) }
+    else { $null = $Run.PendingStock.Remove($key) }
     $null = Save-ClipRecord -Config $Run.Config -Record $Raw
 }
 
@@ -117,7 +123,6 @@ function Sync-ClipStock {
         }
         $clip = $candidate[0]
         if ($entry.Stocked -or $Snapshot.StockFull) {
-            if (!$entry.Stocked) { $null = $Run.PendingStock.Add($raw.Id) }
             if (!$clip['QueueStatus'] -or $clip['Stocked'] -ne $entry.Stocked) {
                 $clip.QueueStatus = 'Queued'
                 $clip.Stocked = $entry.Stocked
@@ -128,6 +133,24 @@ function Sync-ClipStock {
         Submit-ClipPost $Run $raw $clip
         if ($Run.Stop) { return }
     }
+}
+
+function Test-ClipMoveDecision {
+    param([IDictionary] $Raw, [IDictionary] $Review)
+
+    if (!(Test-ClipCandidateSet $Raw $Review) -or $Review['RawDecision'] -ne $Raw.RawDecision) {
+        return $false
+    }
+    if (!$Raw['Transfer']) { return $true }
+    if (!$Raw.RawDecision -and $Review['Expired'] -ne $true) { return $false }
+
+    # Recordings cannot merge a snapshot into a pending transfer.
+    foreach ($clip in $Raw.Candidates) {
+        $current = $Review.Candidates | Where-Object Id -CEQ $clip.Id
+        if ($current.Decision -cne $clip.Decision -or $clip.Decision -eq 'Pending') { return $false }
+        if ($clip.Decision -eq 'Post' -and (!$Raw.RawDecision -or $current.Actor -ne 'Owner')) { return $false }
+    }
+    return $true
 }
 
 function Invoke-ClipDisposition {
@@ -144,8 +167,7 @@ function Invoke-ClipDisposition {
     $finishing = $Raw['Transfer'] -and ![IO.File]::Exists($Raw.Path)
     if (($move -or $Raw['Transfer']) -and !$finishing) {
         $remote = $Run.Reviews[$Raw.Id]
-        if (!(Test-ClipCandidateSet $Raw $remote) -or $remote['RawDecision'] -ne $Raw.RawDecision -or
-            (!$move -and !$remote['Expired'])) {
+        if (!(Test-ClipMoveDecision $Raw $remote)) {
             $Run.Report.Status = 'Failed'
             $Run.Report.Step = 'Sync'
             $Run.Report.Reason = 'DecisionUnavailable'

@@ -32,6 +32,11 @@ try {
     if ($repeat.Reason -ne 'Disk' -or $test.Calls.Contains('Alert Disk')) {
         throw 'A continuous disk pause must not repeat the same notice.'
     }
+    [IO.File]::WriteAllText("$($case.Config.Setup.Paths.Work)/Pipeline/last-run.json", '{')
+    $damaged = Invoke-RunFixture $case -File $source
+    if ($damaged.Alert -ne 'Sent' -or @($test.Calls -eq 'Alert Disk').Count -ne 1) {
+        throw 'A damaged previous receipt cannot prove that the disk notice reached its recipient.'
+    }
 
     $test.Repair = $false
     $test.Block = 'Process'
@@ -130,6 +135,13 @@ try {
     }
     $idle = Invoke-RunFixture $case -File $source
     if ($idle.Notified -or $test.Calls.Contains('Trim')) { throw 'A completed manual cut needs no new toast.' }
+    $trim = $raw.Candidates[0].TrimPath
+    [IO.File]::WriteAllText($trim, 'Trim 10 unrelated')
+    $changed = Invoke-RunFixture $case -File $source
+    if ($changed.Status -ne 'Failed' -or $changed.Reason -ne 'OutputUnverified' -or
+        [IO.File]::ReadAllText($trim) -ne 'Trim 10 unrelated') {
+        throw 'Manual replay must preserve and report an unexpected replacement.'
+    }
 
     $emptyFile = Add-RunInput $case 'quiet'
     [IO.File]::WriteAllText($settings.OfflineResult, '{"Candidates":[]}')
