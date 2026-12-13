@@ -280,14 +280,22 @@ After the bot is ready, use one disposable recording.
 A Post tap approves publication to the configured private channel.
 Make sure that this is the intended channel before the test.
 
+Before you install a schedule, run each role manually.
+Use the private file on each host. Follow this order throughout the trial.
+
+| Preset | After each tap or reply | At the posting slot |
+| --- | --- | --- |
+| `Split` | Run `Service` on Linux, then `PC` on Windows. | With the PC off, run `Service` on Linux. |
+| `PCOnly` | Run `PC` after each action. | Run `PC` again. |
+
 1. Keep `Recordings.Allow` empty at first. Run the PC role.
-2. In `Split`, keep the Linux service polling. In `PCOnly`, run the PC after each tap.
-3. For the new folder, tap Take. After the poller reads the tap, run the PC again.
-4. If the bot asks about a long recording, tap Process and repeat the cycle.
-5. Review the clip in Telegram Desktop. Tap Post once.
-6. After the next poll, run the PC. Make sure that the trim exists and the queue holds one clip.
-7. In `Split`, turn off the PC after the service receives the clip.
-8. After its slot, make sure that the channel contains one post. Play the clip in Telegram Desktop.
+2. For the new folder, tap Take. Run the roles in the table.
+3. If the bot asks about a long recording, tap Process and repeat the cycle.
+4. Review the clip in Telegram Desktop. Tap Post once and repeat the cycle.
+5. Make sure that the trim exists and the queue holds one clip.
+6. In `Split`, wait for the service to receive the clip before you turn off the PC.
+7. At the slot, run the role in the last column.
+8. Make sure that the channel contains one post. Play the clip in Telegram Desktop.
 
 ## Install or remove a schedule
 

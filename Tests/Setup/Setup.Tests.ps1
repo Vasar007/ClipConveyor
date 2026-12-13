@@ -228,6 +228,11 @@ function Set-ClipBotToken {
     $null = [IO.Directory]::CreateDirectory("$recorder/example")
     [IO.File]::WriteAllText("$recorder/example/no-date.mp4", '')
     Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
+    $outside = [IO.Directory]::CreateDirectory("$work/other")
+    [IO.File]::WriteAllText("$outside/trial 20410101.mp4", '')
+    $linkType = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
+    $null = New-Item -ItemType $linkType -Path "$recorder/linked" -Target $outside.FullName
+    Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
     [IO.File]::WriteAllText("$recorder/trial 20410101.MP4", '')
     Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
     $hiddenGame = Join-Path "$recorder/example" $hiddenName
