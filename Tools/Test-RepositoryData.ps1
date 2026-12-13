@@ -7,11 +7,17 @@ $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $root = Split-Path -Parent $PSScriptRoot
 $policy = Import-PowerShellDataFile -LiteralPath "$PSScriptRoot/RepositoryData.psd1"
-$blobs = [Collections.Generic.HashSet[string]]::new()
+$blobs = @{}
+
+function Exit-DataScan([string] $Reason) {
+    # A PowerShell error record can expose the local path of the script.
+    [Console]::Error.WriteLine($Reason)
+    exit 1
+}
 
 if ($History) {
     if ((git -C $root rev-parse --is-shallow-repository) -ne 'false') {
-        throw 'The scan needs the full Git history. Fetch the missing commits first.'
+        Exit-DataScan 'The scan needs the full Git history. Fetch the missing commits first.'
     }
     $trees = git -C $root --no-replace-objects rev-list HEAD
 } else {
@@ -23,35 +29,79 @@ foreach ($tree in $trees) {
     $listing = (git -C $root --no-replace-objects ls-tree --long -rz $tree) -join "`n"
     foreach ($entry in $listing.Split("`0", [StringSplitOptions]::RemoveEmptyEntries)) {
         if ($entry -notmatch '(?s)\A\d+ blob ([0-9a-f]+) +(\d+)\t(.+)\z') {
-            throw 'Git returned an unknown entry. Commit only text files.'
+            Exit-DataScan 'Git returned a submodule or unknown entry. Commit only text files.'
         }
         $id, $size, $path = $Matches[1], [long] $Matches[2], $Matches[3]
         if ($path -match '\.([^./]+)\z' -and $Matches[1] -in $policy.MediaExtensions) {
-            throw "A media file is in tree $tree. Keep recordings and samples outside Git."
+            Exit-DataScan "Object $id is a media file. Keep recordings and samples outside Git."
         }
         if ($size -gt $policy.MaxFileBytes) {
-            throw "A file in tree $tree exceeds the size limit of $($policy.MaxFileBytes) bytes."
+            Exit-DataScan "Object $id exceeds the size limit of $($policy.MaxFileBytes) bytes."
         }
-        if ($path -match '(^|/)(\.samples/|[^/]*\.local\.json$|\.env(\.|$)|[^/]+\.(key|pem|pfx)$)' -or
+        if ($path -match '\.(local\.json|log|db|sqlite[^/]*|key|pem|pfx)\z' -or
+            $path -match '(^|/)(\.samples/|\.env(\.|\z)|CLAUDE\.local\.md\z)' -or
             $path -match '^(work|state|tastes?|logs|recordings|library|cache)/') {
-            throw "Tree $tree contains local data. Keep it outside Git."
+            Exit-DataScan "Object $id contains local data. Keep it outside Git."
         }
-        [void] $blobs.Add($id)
+        $blobs[$id] = $size
     }
 }
 
-# Scan each distinct blob once. Keep paths and content out of the log.
+function Test-BlobContent {
+    param([string] $ObjectId, [long] $Size, [Diagnostics.Process] $Batch)
+
+    $Batch.StandardInput.Write("$ObjectId`n")
+    $Batch.StandardInput.Flush()
+    $stream = $Batch.StandardOutput.BaseStream
+
+    # Git sends the size, a newline, the original bytes and one more newline.
+    $expected = "$Size`n"
+    $header = [byte[]]::new($expected.Length)
+    $stream.ReadExactly($header, 0, $header.Length)
+    if ([Text.Encoding]::ASCII.GetString($header) -cne $expected) {
+        throw 'Git could not read the file at its recorded size.'
+    }
+    $bytes = [byte[]]::new($Size)
+    $stream.ReadExactly($bytes, 0, $bytes.Length)
+    if ($stream.ReadByte() -ne 10) {
+        throw 'Git returned an incomplete file.'
+    }
+
+    try {
+        $text = [Text.UTF8Encoding]::new($false, $true).GetString($bytes)
+    } catch [Text.DecoderFallbackException] {
+        Exit-DataScan "Object $ObjectId contains binary data. Commit only UTF-8 text."
+    }
+    if ($text.Contains("`0")) {
+        Exit-DataScan "Object $ObjectId contains binary data. Commit only UTF-8 text."
+    }
+    if ($text -match '^version https://(git-lfs|hawser)\.github\.com/spec/v1(\r?\n|\z)') {
+        Exit-DataScan "Object $ObjectId is an LFS pointer. Keep media outside Git."
+    }
+}
+
+# Read each distinct blob once. Keep paths and content out of the log.
 if ($blobs.Count) {
-    $blobs | git -C $root --no-replace-objects cat-file --batch | ForEach-Object {
-        if ($_.Contains("`0")) {
-            throw 'Git found binary data. Commit only text files.'
+    $info = [Diagnostics.ProcessStartInfo]::new('git', '--no-replace-objects cat-file --batch=%(objectsize)')
+    $info.WorkingDirectory = $root
+    $info.CreateNoWindow = $true
+    $info.UseShellExecute = $false
+    $info.RedirectStandardInput = $true
+    $info.RedirectStandardOutput = $true
+    $batch = [Diagnostics.Process]::Start($info)
+    try {
+        foreach ($id in $blobs.Keys) {
+            Test-BlobContent -ObjectId $id -Size $blobs[$id] -Batch $batch
         }
-        if ($_ -match '^version https://(git-lfs|hawser)\.github\.com/spec/v1$') {
-            throw 'Git found an LFS pointer. Keep media outside Git.'
-        }
-        if ($_ -match '^[0-9a-f]{40,64} missing$') {
-            throw 'Git could not read a file. Restore the missing object before you continue.'
-        }
+    } finally {
+        $batch.StandardInput.Close()
+        $batch.StandardOutput.Close()
+        $batch.WaitForExit()
+        $status = $batch.ExitCode
+        $batch.Dispose()
+    }
+    if ($status -ne 0) {
+        throw 'Git failed to read the files.'
     }
 }
 

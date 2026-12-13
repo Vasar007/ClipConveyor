@@ -1,0 +1,7 @@
+[extend]
+useDefault = true
+
+[[rules]]
+id = "clipconveyor-bot-token"
+description = "Telegram bot token without a service name"
+regex = '''[0-9]{5,16}:[A-Za-z0-9_-]{35}'''

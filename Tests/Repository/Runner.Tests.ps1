@@ -9,8 +9,9 @@ $tests = Join-Path $project 'Tests'
 
 Push-Location -LiteralPath $scratch.FullName
 try {
-    $null = New-Item -ItemType Directory -Path "$project/Tools", "$tests/Area/Sub folder"
+    $null = New-Item -ItemType Directory -Path "$project/Tools", "$tests/Area/Sub folder", "$tests/Area/.samples"
     Copy-Item -LiteralPath $source -Destination $runner
+    Set-Content -LiteralPath "$tests/Area/.samples/Download.Tests.ps1" -Value 'exit 9'
     Set-Content -LiteralPath "$tests/Helper.ps1" -Value 'exit 9'
     Set-Content -LiteralPath "$project/Outside.Tests.ps1" -Value 'exit 9'
 
@@ -19,8 +20,8 @@ try {
         throw "The empty suite must fail with zero tests. Got $output"
     }
 
-    $first = Join-Path $tests 'Area/Sub folder/First café.Tests.ps1'
-    $last = Join-Path $tests 'Last.Tests.ps1'
+    $first = Join-Path $tests 'Area/Sub folder/First case.Tests.ps1'
+    $last = Join-Path $tests 'Last café.Tests.ps1'
     Set-Content -LiteralPath $last -Value '"Last process $PID"'
     Set-Content -LiteralPath $first -Value '"First process $PID"'
 
@@ -38,7 +39,7 @@ try {
     Set-Content -LiteralPath $first -Value 'exit 7'
     $output = @(pwsh -NoLogo -NoProfile -File $runner 2>&1)
     if ($LASTEXITCODE -eq 0 -or $output[-1] -ne 'Failed: 1, Passed: 1, Total: 2' -or
-        $output -notcontains 'Failed Tests/Area/Sub folder/First café.Tests.ps1 (exit code 7)' -or
+        $output -notcontains 'Failed Tests/Area/Sub folder/First case.Tests.ps1 (exit code 7)' -or
         -not ($output -match '^Last process ')) {
         throw "The runner must report the first failure and run the next file. Got $output"
     }

@@ -10,8 +10,8 @@ function Assert-Rejection([string] $Reason, [scriptblock] $Command) {
         $line = $MyInvocation.ScriptLineNumber
         throw "The test on line $line expected rejection for $Reason. Got exit code $LASTEXITCODE. $message"
     }
-    if ($message -match 'fixture-42') {
-        throw "The $Reason message exposed the file name."
+    if ($message -match 'fixture-42|failed to run' -or $message.Contains($repo)) {
+        throw "The $Reason message exposed a path or reported the wrong Git error."
     }
 }
 
@@ -35,14 +35,25 @@ try {
     foreach ($path in '.gitignore', '.githooks/pre-commit', 'Tools/Test-RepositoryData.ps1', 'Tools/RepositoryData.psd1') {
         Copy-Item -LiteralPath "$source/$path" -Destination "$repo/$path"
     }
-    $paths = foreach ($extension in 'mp4', 'mkv', 'mov', 'avi', 'webm', 'wav', 'mp3', 'm4a', 'aac') {
+
+    $policy = Import-PowerShellDataFile -LiteralPath "$repo/Tools/RepositoryData.psd1"
+    $limit = $policy.MaxFileBytes
+    $paths = foreach ($extension in $policy.MediaExtensions) {
         "clip.$extension"
         "clip.$($extension.ToUpperInvariant())"
     }
     $video = 'fixture-42 clip.Mp4'
-    $local = 'fixture-42.local.json'
-    $paths += $video, $local, '.samples/info.txt'
-    $allowed = 'Examples/ClipConveyor.example.json', 'Sources/Media/Defaults.json', '.claude/skills/clip-judge/SKILL.md'
+    $audio = 'fixture-42.uL'
+    $privateFiles = @(
+        'fixture-42.local.json', '.samples/fixture-42.txt', 'fixture-42.sqlite-wal'
+        '.env', 'fixture-42.pem', 'work/fixture-42.txt', 'fixture-42.log'
+    )
+    $paths += $video, $audio
+    $paths += $privateFiles
+    $allowed = @(
+        'Examples/ClipConveyor.example.json', 'Sources/Media/Defaults.json', '.claude/skills/clip-judge/SKILL.md'
+        'Sources/Recordings/Catalog.ps1', 'Tests/Library/Library.Tests.ps1'
+    )
     $ignored = git -C $repo check-ignore -- @paths @allowed
     $differences = Compare-Object -ReferenceObject $paths -DifferenceObject $ignored -CaseSensitive
     if ($differences) {
@@ -51,23 +62,43 @@ try {
 
     $commit = { git -C $repo commit --quiet -m 'Save the sample' }
     $history = { pwsh -NoLogo -NoProfile -WorkingDirectory $repo -File "$repo/Tools/Test-RepositoryData.ps1" -History }
-    [IO.File]::WriteAllText("$repo/$video", 'sample')
-    git -C $repo add -f -- $video
-    Assert-Rejection media $commit
-    git -C $repo rm --quiet --cached -- $video
+    $null = New-Item -ItemType Directory -Path "$repo/.samples", "$repo/work", "$repo/Sources/Recordings"
+    foreach ($path in $video, $audio) {
+        [IO.File]::WriteAllText("$repo/$path", 'sample')
+        git -C $repo add -f -- $path
+        Assert-Rejection media $commit
+        git -C $repo rm --quiet --cached -- $path
+    }
+    foreach ($path in $privateFiles) {
+        [IO.File]::WriteAllText("$repo/$path", '{}')
+        git -C $repo add -f -- $path
+        Assert-Rejection 'local data' $commit
+        git -C $repo rm --quiet --cached -- $path
+    }
 
-    [IO.File]::WriteAllText("$repo/$local", '{}')
-    git -C $repo add -f -- $local
-    Assert-Rejection 'local data' $commit
-    git -C $repo rm --quiet --cached -- $local
+    [IO.File]::WriteAllText("$repo/Sources/Recordings/Catalog.ps1", '# Example')
+    [IO.File]::WriteAllText("$repo/guide.md", "Example`nversion https://git-lfs.github.com/spec/v1`n")
 
     # Only the staged copy counts. Change the disk copy in both directions.
     $text = "$repo/fixture-42.txt"
-    [IO.File]::WriteAllText($text, 'a' * 1MB)
-    git -C $repo add -- $text
-    [IO.File]::WriteAllText($text, 'b' * (1MB + 1))
+    [IO.File]::WriteAllText($text, 'a' * $limit)
+    git -C $repo add -- $text guide.md Sources/Recordings/Catalog.ps1
+    [IO.File]::WriteAllText($text, 'b' * ($limit + 1))
     & $commit
     & $history
+
+    $head = git -C $repo rev-parse HEAD
+    git -C $repo update-index --add --cacheinfo "160000,$head,fixture-42"
+    Assert-Rejection submodule $commit
+    git -C $repo update-index --force-remove -- fixture-42
+
+    $shallow = Join-Path $repo 'short'
+    git -C $repo clone --quiet --template= --depth 1 --no-local $repo $shallow
+    Copy-Item -LiteralPath "$repo/Tools" -Destination $shallow -Recurse
+    Assert-Rejection 'full Git history' {
+        pwsh -NoLogo -NoProfile -File "$shallow/Tools/Test-RepositoryData.ps1" -History
+    }
+
     git -C $repo add -- $text
     [IO.File]::WriteAllText($text, 'small')
     Assert-Rejection size $commit
@@ -76,11 +107,15 @@ try {
     git -C $repo add -- $text
     Assert-Rejection binary $commit
 
+    [IO.File]::WriteAllBytes($text, [byte[]] (0xff, 0xf1, 0x4c, 0x40))
+    git -C $repo add -- $text
+    Assert-Rejection binary $commit
+
     [IO.File]::WriteAllText($text, "version https://git-lfs.github.com/spec/v1`noid sha256:$('a' * 64)`nsize 12`n")
     git -C $repo add -- $text
     Assert-Rejection LFS $commit
 
-    [IO.File]::WriteAllText($text, 'c' * 2MB)
+    [IO.File]::WriteAllText($text, 'c' * (2 * $limit))
     git -C $repo add -- $text
     Assert-Rejection size $commit
 

@@ -5,14 +5,15 @@ $root = Split-Path -Parent $PSScriptRoot
 $testRoot = Join-Path $root 'Tests'
 [string[]]$files = @(
     Get-ChildItem -LiteralPath $testRoot -File -Force -Recurse -Filter '*.Tests.ps1' |
-        ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/') }
+        ForEach-Object { [IO.Path]::GetRelativePath($root, $_.FullName).Replace('\', '/') } |
+        Where-Object { $_ -notmatch '/\.samples/' }
 )
 [array]::Sort($files, [StringComparer]::Ordinal)
 
 $failed = 0
 foreach ($file in $files) {
     "Running $file"
-    pwsh -NoLogo -NoProfile -File (Join-Path $root $file)
+    pwsh -NoLogo -NoProfile -NonInteractive -File (Join-Path $root $file)
     if ($LASTEXITCODE -ne 0) {
         "Failed $file (exit code $LASTEXITCODE)"
         $failed++
