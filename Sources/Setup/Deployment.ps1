@@ -19,22 +19,50 @@ function Get-ClipScheduleRequirement {
     }
 }
 
+function Assert-ClipRecordingPattern {
+    param([System.Collections.IDictionary] $Config)
+
+    $recordings = $Config['Recordings']
+    if (-not $recordings -or -not $recordings.Contains('NamePattern')) { return }
+    if ($recordings.NamePattern -isnot [string]) { throw 'Recordings.NamePattern must be a regular expression.' }
+    try {
+        $pattern = [regex]::new($recordings.NamePattern, 'IgnoreCase, CultureInvariant', [TimeSpan]::FromSeconds(1))
+    }
+    catch [ArgumentException] {
+        throw 'Use a valid regular expression for Recordings.NamePattern.'
+    }
+    if ('saved' -cnotin $pattern.GetGroupNames()) {
+        throw 'Capture the save time in a named group called saved in Recordings.NamePattern.'
+    }
+
+    # Look at names only. A new recorder folder can be empty before its first save.
+    $options = [IO.EnumerationOptions]::new()
+    $options.RecurseSubdirectories = $true
+    $options.MaxRecursionDepth = 1
+    $options.MatchCasing = [IO.MatchCasing]::CaseInsensitive
+    $options.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
+    $found = $false
+    foreach ($file in [IO.Directory]::EnumerateFiles($Config.Setup.Paths.Recorder, '*.mp4', $options)) {
+        $found = $true
+        $match = $pattern.Match([IO.Path]::GetFileName($file))
+        if ($match.Groups['saved'].Success) { return }
+    }
+    if ($found) { throw 'No recording name matched Recordings.NamePattern. Inspect the saved group.' }
+}
+
 function Assert-ClipDeployment {
     param([System.Collections.IDictionary] $Config, [string[]] $Required)
 
     $setup = $Config.Setup
     $telegram = $Config['Telegram'] ?? @{}
     $live = $telegram['Mode'] -eq 'Live'
-    if ($telegram.Contains('Mode') -and $telegram.Mode -notin 'Sandbox', 'Live') {
-        throw 'Use Sandbox or Live for Telegram.Mode.'
-    }
     if ($live) {
         if ($telegram['OwnerId'] -isnot [long] -or $telegram.OwnerId -le 0 -or
             $telegram['ChannelId'] -isnot [long] -or $telegram.ChannelId -ge 0) {
             throw 'Set numeric IDs for the owner (positive) and channel (negative) before live operation.'
         }
         if ($setup.Preset -eq 'Split' -and $setup.LocalTarget -eq 'PC' -and
-            $telegram['SshTarget'] -notmatch '^[a-z0-9][a-z0-9._-]*$') {
+            ($telegram['SshTarget'] -isnot [string] -or $telegram.SshTarget -notmatch '\A[a-z0-9][a-z0-9._-]*\z')) {
             throw 'Set Telegram.SshTarget to the SSH alias of the service.'
         }
     }
@@ -53,6 +81,7 @@ function Assert-ClipDeployment {
     if (-not [IO.Directory]::Exists($setup.Paths.Recorder)) {
         throw 'Select an existing recorder folder.'
     }
+    Assert-ClipRecordingPattern -Config $Config
     if ($Config['Pipeline'] -and $Config.Pipeline['OfflineResult']) {
         $answer = $Config.Pipeline.OfflineResult
         if ($live -or $answer -isnot [string] -or -not [IO.Path]::IsPathFullyQualified($answer) -or
@@ -67,6 +96,7 @@ function Export-ClipStageMap {
     param([System.Collections.IDictionary] $Settings, [string] $Path, [switch] $Apply)
 
     Assert-ClipExternalPath -Path $Path
+    Assert-ClipPathLayout -Config $Settings.Config -ExportPath $Path
     if ([IO.Path]::GetExtension($Path) -ne '.json' -or
         -not [IO.Directory]::Exists([IO.Path]::GetDirectoryName($Path)) -or
         [IO.Path]::Exists($Path)) {

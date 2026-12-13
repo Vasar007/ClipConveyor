@@ -16,6 +16,7 @@ function Get-ClipConfiguration {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [string] $ConfigPath)
 
+    $ErrorActionPreference = 'Stop'
     $settings = Read-ClipConfiguration -ConfigPath $ConfigPath
     if (-not $settings.Runnable) {
         throw 'This map needs remote stages. Use PCOnly or Split to run the prototype.'
@@ -35,6 +36,7 @@ function Invoke-ClipSetup {
         [switch] $Apply
     )
 
+    $ErrorActionPreference = 'Stop'
     if ($DryRun -and ($Apply -or $CheckTools)) { throw 'Dry runs cannot apply changes or start tools.' }
     if ($Schedule -eq 'Remove') {
         if ($StoreToken -or $CheckTools) { throw 'Remove the schedule in a separate call.' }
@@ -92,6 +94,7 @@ function Invoke-ClipSetup {
     $result.ScheduleRequirements = @(Get-ClipScheduleRequirement $config $settings.Override)
     $entry = Join-Path $script:ProjectRoot 'Invoke-ClipConveyor.ps1'
     if ($Schedule -eq 'Install') {
+        Assert-ClipSchedulePath $ConfigPath $entry $PSHOME ($setup.LocalTarget -eq 'PC')
         if ($result.ScheduleRequirements.Count) { throw ($result.ScheduleRequirements -join ' ') }
         if ($Apply -and (-not [IO.File]::Exists($entry) -or
             ($setup.LocalTarget -eq 'PC' -and -not $IsWindows) -or

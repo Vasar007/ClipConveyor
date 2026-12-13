@@ -6,7 +6,7 @@ function Resolve-ClipExecutable {
         $file = $Name
     }
     else {
-        if ($Name -notmatch '^[a-z0-9][a-z0-9_.+-]*$') {
+        if ($Name -notmatch '\A[a-z0-9][a-z0-9_.+-]*\z') {
             throw 'Use an executable name or an absolute path.'
         }
         $command = Get-Command -Name $Name -CommandType Application -ErrorAction SilentlyContinue |
@@ -130,14 +130,24 @@ function Enable-ClipHook {
         throw 'Run setup outside a Git hook and without Git directory overrides.'
     }
 
-    $arguments = '-C', $script:ProjectRoot, 'config', '--local'
-    $current = Invoke-ClipTool git ($arguments + '--get-all' + 'core.hooksPath') $TimeoutSeconds -Capture
+    $arguments = '-C', $script:ProjectRoot
+    $current = Invoke-ClipTool git ($arguments + 'config' + '--get' + 'core.hooksPath') $TimeoutSeconds -Capture
     if ($current.ExitCode -eq 0 -and $current.Output.TrimEnd() -ceq '.githooks') { return }
     if ($current.ExitCode -ne 1) {
         throw 'Cannot safely change core.hooksPath. Inspect the local Git configuration.'
     }
+    $lookup = Invoke-ClipTool git ($arguments + 'rev-parse' + '--path-format=absolute' + '--git-path' + 'hooks') $TimeoutSeconds -Capture
+    $directory = $lookup.Output.TrimEnd()
+    if ($lookup.ExitCode -ne 0 -or -not [IO.Path]::IsPathFullyQualified($directory)) {
+        throw 'Git could not locate its hooks directory.'
+    }
+    if ([IO.Directory]::Exists($directory)) {
+        foreach ($file in [IO.Directory]::EnumerateFileSystemEntries($directory)) {
+            if ($file -notlike '*.sample') { throw 'Keep the existing Git hook. Run the data scan manually.' }
+        }
+    }
     if ($PSCmdlet.ShouldProcess('Local Git configuration', 'Enable the pre-commit hook')) {
-        $result = Invoke-ClipTool git ($arguments + 'core.hooksPath' + '.githooks') $TimeoutSeconds
+        $result = Invoke-ClipTool git ($arguments + 'config' + '--local' + 'core.hooksPath' + '.githooks') $TimeoutSeconds
         if ($result.ExitCode -ne 0) { throw 'Git could not enable the pre-commit hook.' }
     }
 }

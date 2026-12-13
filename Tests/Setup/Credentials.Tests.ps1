@@ -24,6 +24,14 @@ if ($IsWindows) {
     [Runtime.InteropServices.NativeLibrary]::SetDllImportResolver(
         [ClipConveyor.WindowsTokenStore].Assembly, { throw 'The test cannot call native Windows APIs.' }
     )
+    # Match the CREDENTIALW ABI without opening the real vault.
+    $layout = [ClipConveyor.WindowsTokenStore].GetNestedType('Credential', [Reflection.BindingFlags]::NonPublic)
+    $size, $blob, $user = if ([IntPtr]::Size -eq 8) { 80, 40, 72 } else { 52, 28, 48 }
+    if ([Runtime.InteropServices.Marshal]::SizeOf([type]$layout) -ne $size -or
+        [Runtime.InteropServices.Marshal]::OffsetOf($layout, 'Blob').ToInt32() -ne $blob -or
+        [Runtime.InteropServices.Marshal]::OffsetOf($layout, 'UserName').ToInt32() -ne $user) {
+        throw 'The stored credential does not match the Windows structure.'
+    }
     function Get-ClipTokenStore { return [MemoryTokenStore] }
 }
 

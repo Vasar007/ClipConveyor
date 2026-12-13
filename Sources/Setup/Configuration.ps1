@@ -32,6 +32,14 @@ function ConvertTo-ClipValue {
             }
             return $text
         }
+        'Number' {
+            # A zero disables a limit. Do not silently round a nonzero value down to zero.
+            if ($Value -is [bigint] -or -not [double]::IsFinite($Value) -or
+                ($Value -eq 0 -and $Element.GetRawText() -match '\A-?[0.]*[1-9]')) {
+                throw 'Use a JSON number in the supported range.'
+            }
+            return $Value
+        }
         default { return $Value }
     }
 }
@@ -79,7 +87,7 @@ function Merge-ClipObject {
 }
 
 function Assert-ClipExternalPath {
-    param([string] $Path, [switch] $Reference, [switch] $Archive)
+    param([string] $Path, [switch] $Reference, [switch] $Archive, [switch] $Folder)
 
     if (-not [IO.Path]::IsPathFullyQualified($Path) -or $Path -match '[\x00-\x1f]' -or
         $Path -match '(^|[\\/])\.\.?([\\/]|$)' -or
@@ -120,7 +128,7 @@ function Assert-ClipExternalPath {
             throw 'Use a direct data path without links or junctions.'
         }
         if (-not ($attributes -band [IO.FileAttributes]::Directory)) {
-            if ($cursor -ne $full) { throw 'A file blocks the data folder.' }
+            if ($Folder -or $cursor -ne $full) { throw 'A file blocks the data folder.' }
             continue
         }
         if ($Reference) { continue }
@@ -131,6 +139,62 @@ function Assert-ClipExternalPath {
              [IO.Directory]::Exists([IO.Path]::Combine($cursor, 'objects')) -and
              [IO.Directory]::Exists([IO.Path]::Combine($cursor, 'refs')))) {
             throw 'Keep the private configuration and working data outside every Git repository.'
+        }
+    }
+}
+
+function Test-ClipUnderPath {
+    param([string] $Parent, [string] $Child)
+
+    $relative = [IO.Path]::GetRelativePath($Parent, $Child)
+    return -not [IO.Path]::IsPathRooted($relative) -and $relative -ne '..' -and
+        -not $relative.StartsWith('..' + [IO.Path]::DirectorySeparatorChar, [StringComparison]::Ordinal)
+}
+
+function Get-ClipStateFolder {
+    param([System.Collections.IDictionary] $Config)
+
+    foreach ($area in 'Setup', 'Media', 'Judge', 'Recordings', 'Pipeline', 'Telegram') {
+        [IO.Path]::Combine($Config.Setup.Paths.Work, $area)
+    }
+    if ($Config['Telegram'] -and $Config.Telegram['ServiceWork']) {
+        $service = $Config.Telegram.ServiceWork
+        if ($service -isnot [string]) { throw 'Use an absolute folder for Telegram.ServiceWork.' }
+        $service
+        [IO.Path]::Combine($service, 'Telegram')
+    }
+}
+
+function Assert-ClipPathLayout {
+    param([System.Collections.IDictionary] $Config, [string] $ExportPath)
+
+    $paths = $Config.Setup.Paths
+    $folders = @{}
+    foreach ($name in 'Work', 'Recorder', 'Library', 'Quarantine', 'Taste', 'Archive') {
+        if (-not $paths[$name]) { continue }
+        foreach ($other in $folders.psbase.Values) {
+            if ([IO.Path]::GetRelativePath($other, $paths[$name]) -eq '.') {
+                throw 'Use separate folders for the configured data paths.'
+            }
+        }
+        $folders[$name] = $paths[$name]
+    }
+    if ($paths.Library) {
+        foreach ($peer in $paths.Recorder, $paths.Quarantine, $paths.Archive) {
+            if ($peer -and ((Test-ClipUnderPath $peer $paths.Library) -or (Test-ClipUnderPath $paths.Library $peer))) {
+                throw 'Use separate, non-nested folders for the library and each transfer endpoint.'
+            }
+        }
+    }
+    if ($ExportPath -and $paths.GoldManifest -and
+        [IO.Path]::GetRelativePath($ExportPath, $paths.GoldManifest) -eq '.') {
+        throw 'Use a separate file for the export and the protection manifest.'
+    }
+    $destinations = @($folders.psbase.Values) + @(Get-ClipStateFolder $Config)
+    foreach ($folder in $destinations) {
+        if (($paths.GoldManifest -and (Test-ClipUnderPath $paths.GoldManifest $folder)) -or
+            ($ExportPath -and (Test-ClipUnderPath $ExportPath $folder))) {
+            throw 'Keep file destinations separate from planned folders and their parents.'
         }
     }
 }
@@ -147,22 +211,16 @@ function Assert-ClipDataLocation {
 
         $manifest = $name -eq 'GoldManifest'
         $archive = $name -eq 'Archive'
-        Assert-ClipExternalPath -Path $path -Reference:$manifest -Archive:$archive
-        if ($archive -and $IsWindows -and [IO.Path]::GetFullPath($path).StartsWith('\\')) { continue }
-        if (($manifest -and [IO.Directory]::Exists($path)) -or
-            (-not $manifest -and [IO.File]::Exists($path))) {
+        Assert-ClipExternalPath -Path $path -Reference:$manifest -Archive:$archive -Folder:(-not $manifest)
+        if ($manifest -and [IO.Directory]::Exists($path)) {
             throw 'Use a file for GoldManifest and folders for the other data paths.'
         }
     }
 
-    foreach ($area in 'Setup', 'Media', 'Judge', 'Recordings', 'Pipeline', 'Telegram') {
-        Assert-ClipExternalPath -Path ([IO.Path]::Combine($paths.Work, $area))
+    foreach ($directory in Get-ClipStateFolder $Config) {
+        Assert-ClipExternalPath -Path $directory -Folder
     }
-    if ($Config['Telegram'] -and $Config.Telegram['ServiceWork']) {
-        $service = $Config.Telegram.ServiceWork
-        Assert-ClipExternalPath -Path $service
-        Assert-ClipExternalPath -Path ([IO.Path]::Combine($service, 'Telegram'))
-    }
+    Assert-ClipPathLayout -Config $Config
 }
 
 function Assert-ClipOption {
@@ -176,7 +234,7 @@ function Assert-ClipOption {
     }
     if ($Setup.Guard.Processes -isnot [array]) { throw 'Use an array for Setup.Guard.Processes.' }
     foreach ($process in $Setup.Guard.Processes) {
-        if ($process -isnot [string] -or [string]::IsNullOrWhiteSpace($process) -or
+        if ($process -isnot [string] -or [string]::IsNullOrWhiteSpace($process) -or $process -cne $process.Trim() -or
             $process -match '[*?\x00-\x1f]|[\\/]$' -or
             ($process -match '[\\/]' -and -not [IO.Path]::IsPathFullyQualified($process))) {
             throw 'Use executable names or absolute paths for Setup.Guard.Processes.'
@@ -221,10 +279,15 @@ function Read-ClipConfiguration {
     Merge-ClipObject $config $override
     if (-not $config['Setup']) { throw 'The Setup defaults are missing.' }
     Assert-ClipOption $config.Setup
+    $telegram = $config['Telegram']
+    if ($telegram -and $telegram.Contains('Mode') -and
+        ($telegram.Mode -isnot [string] -or $telegram.Mode -notmatch '\A(Sandbox|Live)\z')) {
+        throw 'Use Sandbox or Live for Telegram.Mode.'
+    }
     $runnable = Resolve-ClipStageMap $config.Setup
     foreach ($tool in $config.Setup.Tools.psbase.Values) {
         if ($tool -isnot [string] -or $tool -match '[\x00-\x1f]' -or
-            ($tool -and -not [IO.Path]::IsPathFullyQualified($tool) -and $tool -notmatch '^[a-z0-9][a-z0-9_.+-]*$')) {
+            ($tool -and -not [IO.Path]::IsPathFullyQualified($tool) -and $tool -notmatch '\A[a-z0-9][a-z0-9_.+-]*\z')) {
             throw 'Use an executable name or absolute path for each local tool.'
         }
     }

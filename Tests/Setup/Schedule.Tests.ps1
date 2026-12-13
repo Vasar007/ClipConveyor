@@ -99,6 +99,9 @@ function systemctl {
     $path = [IO.Path]::Combine($fakeHost.UnitRoot, $unit)
     switch ($verb) {
         'show' {
+            if ($testRun.Warning) {
+                Write-Error 'Synthetic scheduler warning.' -ErrorAction Continue
+            }
             if ($testRun.Shadow) { return $testRun.Shadow }
             if ([IO.File]::Exists($path)) { return $path }
         }
@@ -146,6 +149,7 @@ function Test-WindowsSchedule {
         $task.Trigger.RepetitionInterval.TotalMinutes -eq 120) 'The task must repeat every two hours.'
 
     $install.ConfigPath = [IO.Path]::Combine($work.FullName, '.', 'PRIVATE $file.json')
+    $task.Principal.UserId = $fakeHost.UserName
     $config.Setup.Schedule.PCMinutes = 45
     $null = Set-ClipSchedule @install -Apply
     Assert-Schedule ($testRun.Tasks.Count -eq 1 -and
@@ -248,7 +252,9 @@ function Test-LinuxSchedule {
     $testRun.Fail = 'restart'
     Assert-Refusal { Set-ClipSchedule @install -Apply } 'restart failed with exit code 23'
     $testRun.Fail = ''
+    $testRun.Warning = $true
     $result = Set-ClipSchedule @install -Apply
+    $testRun.Warning = $false
     Assert-Schedule ($result -is [Collections.IDictionary] -and $result.Role -ceq 'Service') 'Expected one service result.'
     $service = Get-ChildItem -LiteralPath $root -Filter '*.service'
     $timer = Get-ChildItem -LiteralPath $root -Filter '*.timer'
@@ -308,6 +314,7 @@ $testRun = @{
     Tasks = @{}
     Fail = ''
     Shadow = ''
+    Warning = $false
     Commands = [Collections.Generic.List[string]]::new()
 }
 $work = [IO.Directory]::CreateTempSubdirectory('clip-schedule-')

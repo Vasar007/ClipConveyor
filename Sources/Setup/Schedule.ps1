@@ -33,6 +33,18 @@ function Get-ClipScheduleContext {
     }
 }
 
+function Assert-ClipSchedulePath {
+    param([string] $ConfigPath, [string] $EntryPath, [string] $Shell, [bool] $Windows)
+
+    foreach ($path in $ConfigPath, $EntryPath, $Shell) {
+        if ($path -match '\p{Cc}') { throw 'Use schedule paths without control characters.' }
+        # Task Scheduler expands environment variables before it starts the program.
+        if ($Windows -and $path -match '%[^%]+%|\$\(|"|\\$') {
+            throw 'Use Windows paths without quotes or variable references.'
+        }
+    }
+}
+
 function Sync-ClipWindowsSchedule {
     param($Context, $Plan)
 
@@ -52,12 +64,6 @@ function Sync-ClipWindowsSchedule {
     if ($Plan.Install) {
         $command = '--headless "{0}" -NoLogo -NoProfile -NonInteractive -File "{1}" -ConfigPath "{2}" -Role {3}' -f
             $Context.Shell, $Plan.EntryPath, $Plan.ConfigPath, $Plan.Role
-        # Task Scheduler expands environment variables before it starts the program.
-        if ($command -match '%[^%]+%|\$\(' -or $Plan.EntryPath -match '"|\\$' -or
-            $Plan.ConfigPath -match '"|\\$') {
-            throw 'Use Windows paths without quotes or variable references.'
-        }
-
         $interval = [TimeSpan]::FromMinutes($Plan.Minutes)
         $options = @{
             TaskName = $Plan.Name
@@ -87,7 +93,8 @@ function Invoke-ClipSystemctl {
         throw "systemctl --user $($Arguments[0]) failed with exit code $LASTEXITCODE."
     }
     if ($Arguments[0] -eq 'show') {
-        return $lines
+        # A diagnostic on stderr is not part of FragmentPath.
+        $lines | Where-Object { $_ -is [string] }
     }
 }
 
@@ -265,6 +272,7 @@ function Set-ClipSchedule {
         EntryPath = $EntryPath
     }
     if ($install) {
+        Assert-ClipSchedulePath $fullPath $EntryPath $context.Shell $context.Windows
         $plan.Minutes = [int]$Config.Setup.Schedule["$($Role)Minutes"]
     }
     if ($context.Windows) {

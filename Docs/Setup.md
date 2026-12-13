@@ -36,6 +36,8 @@ flowchart TD
 Use PowerShell 7.4 or later on both hosts.
 Run the examples from the root of a trusted copy of the project.
 The scheduled commands use absolute paths and start without a profile.
+You can prepare a manual trial on either system. Scheduled PC jobs require
+Windows. Scheduled service jobs require Linux and the complete runner.
 
 ## Prepare the PC
 
@@ -80,10 +82,15 @@ It merges objects by key and ignores case. Arrays replace whole arrays.
 Duplicate keys fail. Keep secrets out of JSON, paths and command arguments.
 
 Use separate absolute paths without links or junctions.
+Keep the library and each transfer endpoint in separate folder trees.
+Never use a planned folder or its parent as the manifest or export file.
 Keep work, taste files and media outside every Git repository.
 `GoldManifest` names a private file that identifies protected recordings.
 Setup never creates it. A missing or invalid manifest blocks moves.
 Prepare it before you enable moves, removal or retention.
+The recorder can start empty. If it contains MP4 files, at least one
+name must match `Recordings.NamePattern` and supply the `saved` group.
+Setup inspects names at the root and one folder below it.
 `Archive` is optional. Leave it empty to use quarantine for retention.
 If an archive is offline, the mover leaves the recording in place.
 
@@ -119,8 +126,11 @@ After you review the preview, apply the local configuration.
 
 Setup probes the tools again. It creates the work folder and, on the PC,
 the library, quarantine and taste folders. It never creates the recorder
-or archive root. In a Git checkout it sets local `core.hooksPath` to
-`.githooks`. It refuses to replace a different local hook path.
+or archive root. A checkout needs Git and the project pre-commit hook.
+Setup sets local `core.hooksPath` to `.githooks`.
+It stops for a custom hook path or existing hooks in the default folder.
+Keep those hooks. Use a fresh clone for setup or a separate code copy
+without Git metadata.
 Without `-Schedule`, the current schedule stays in place.
 
 ## Prepare the service
@@ -130,6 +140,8 @@ Use the same code revision on both machines. On the Linux host, install
 Use a regular account with its own writable work folder.
 The service needs no FFmpeg, FFprobe, Claude Code or desktop.
 Set `Setup.Preset` to `Split` on the PC too.
+Use a local Linux file system and C library with `statx` and `renameat2`
+support for the token store.
 
 ```json
 {
@@ -171,6 +183,8 @@ For a common executable name, give its full path.
 Set the limits from measurements on your PC. The example values are illustrative.
 A zero disables one limit. Disabling the process guard leaves resource limits active.
 If a required reading fails, the guard pauses work. Posting can continue.
+In live mode, an empty process list pauses heavy work on the PC
+unless you explicitly disable the process guard.
 For a small disposable trial, set `MinFreeDiskGB` to zero in the trial file.
 
 The PC requests a Windows toast once at the start of heavy work.
@@ -179,7 +193,8 @@ A host without a desktop skips the toast.
 
 ## Connect Telegram later
 
-Use the sandbox until the trial works. For live operation, use a separate
+Use the sandbox until the trial works. For discovery, install the revision
+that includes the Telegram module. For live operation, use a separate
 private configuration and a fresh work folder. Keep test state separate.
 
 1. Create a [Telegram bot](https://core.telegram.org/bots) with BotFather.
@@ -243,12 +258,18 @@ restrict,command="/usr/bin/pwsh -NoLogo -NoProfile -NonInteractive -File /srv/cl
 
 ### Test a real tap
 
-After the bot is ready, use one disposable recording and a private test channel.
-Run the PC role. In `Split`, run the service role on Linux too.
-Tap Post once, run the poller and start the PC again.
-Make sure that the trim exists and the queue holds one approved clip.
-After its posting slot, make sure that the channel contains one post.
-In `Split`, repeat with the PC off after the service receives the clip.
+After the bot is ready, use one disposable recording.
+A Post tap approves publication to the configured private channel.
+Make sure that this is the intended channel before the test.
+
+1. Keep `Recordings.Allow` empty at first. Run the PC role.
+2. In `Split`, keep the Linux service polling. In `PCOnly`, run the PC after each tap.
+3. For the new folder, tap Take. After the poller reads the tap, run the PC again.
+4. If the bot asks about a long recording, tap Process and repeat the cycle.
+5. Review the clip in Telegram Desktop. Tap Post once.
+6. After the next poll, run the PC. Make sure that the trim exists and the queue holds one clip.
+7. In `Split`, turn off the PC after the service receives the clip.
+8. After its slot, make sure that the channel contains one post. Play the clip in Telegram Desktop.
 
 ## Install or remove a schedule
 
@@ -269,6 +290,8 @@ Each job calls `Invoke-ClipConveyor.ps1` with the private path and its local rol
 
 The PC interval defaults to 120 minutes and the service interval to one minute.
 Use whole minutes from 1 to 44,640. After an interval change, repeat installation.
+For Windows jobs, avoid quotes and variable references in paths.
+If an upgrade changes the PowerShell path, repeat installation.
 The job identity includes the local account and the absolute configuration path.
 Setup replaces only jobs that carry its marker for that identity.
 Before you move the file or switch pollers, remove the old schedule on its host.
@@ -279,6 +302,7 @@ Before you move the file or switch pollers, remove the old schedule on its host.
 
 Removal works with the old path even after the file disappears.
 It leaves the token, data and hooks in place. Let an active run finish.
+If you retire the bot, revoke its token through BotFather.
 
 ## Edit a stage map
 

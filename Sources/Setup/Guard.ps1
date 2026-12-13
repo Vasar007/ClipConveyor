@@ -143,9 +143,14 @@ function Test-ClipGuardReading {
 function Test-ClipGuard {
     param([Parameter(Mandatory)] [System.Collections.IDictionary] $Config)
 
+    $ErrorActionPreference = 'Stop'
     $guard = $Config.Setup.Guard
     $unavailable = @{ Allowed = $false; Reason = 'Unavailable' }
     try {
+        if ($guard.Enabled -and $guard.Processes.Count -eq 0 -and $Config['Telegram'] -and
+            $Config.Telegram['Mode'] -eq 'Live' -and $Config.Setup['LocalTarget'] -eq 'PC') {
+            return $unavailable
+        }
         if ($guard.Enabled -and $guard.Processes.Count -gt 0) {
             $reason = Get-ClipProcessReason -Processes $guard.Processes
             if ($reason -ne 'Ready') { return @{ Allowed = $false; Reason = $reason } }
@@ -183,25 +188,29 @@ function Test-ClipDesktop {
     return $IsWindows -and [Environment]::UserInteractive
 }
 
-function Send-ClipWindowsToast {
-    param([int] $TimeoutSeconds)
+function Get-ClipToastStartInfo {
+    param([switch] $Deliver)
 
     # Windows PowerShell provides the Windows Runtime types for the toast.
     $command = @'
 $ErrorActionPreference = 'Stop'
 $app = Get-StartApps | Where-Object { $_.AppID -like '*\WindowsPowerShell\v1.0\powershell.exe' } | Select-Object -First 1
-if (-not $app) { exit 1 }
+if (-not $app) { exit 2 }
 $manager = [Windows.UI.Notifications.ToastNotificationManager, Windows.UI.Notifications, ContentType=WindowsRuntime]
 $notifier = $manager::CreateToastNotifier($app.AppID)
-if ($notifier.Setting -ne 'Enabled') { exit 1 }
+# Windows can return no setting before the first notification.
+$setting = $notifier.Setting
+if ($null -ne $setting -and $setting -ne 'Enabled') { exit 2 }
 $xml = $manager::GetTemplateContent([Windows.UI.Notifications.ToastTemplateType]::ToastText02)
 $text = $xml.GetElementsByTagName('text')
 $text.Item(0).InnerText = 'ClipConveyor'
 $text.Item(1).InnerText = 'Clip processing is running. Wait before you start other heavy work.'
-$notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml))
+$toast = [Windows.UI.Notifications.ToastNotification]::new($xml)
 '@
+    if ($Deliver) { $command += [Environment]::NewLine + '$notifier.Show($toast)' }
     $exe = [IO.Path]::Combine([Environment]::SystemDirectory, 'WindowsPowerShell\v1.0\powershell.exe')
     $start = [Diagnostics.ProcessStartInfo]::new($exe)
+    $null = $start.Environment.Remove('PSModulePath')
     $start.UseShellExecute = $false
     $start.CreateNoWindow = $true
     $start.RedirectStandardOutput = $true
@@ -209,6 +218,13 @@ $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml))
     foreach ($argument in '-NoLogo', '-NoProfile', '-NonInteractive', '-Command', $command) {
         $start.ArgumentList.Add($argument)
     }
+    return $start
+}
+
+function Send-ClipWindowsToast {
+    param([int] $TimeoutSeconds)
+
+    $start = Get-ClipToastStartInfo -Deliver
     $child = [Diagnostics.Process]::Start($start)
     try {
         $child.BeginOutputReadLine()
@@ -228,6 +244,7 @@ $notifier.Show([Windows.UI.Notifications.ToastNotification]::new($xml))
 function Show-ClipNotification {
     param([Parameter(Mandatory)] [System.Collections.IDictionary] $Config)
 
+    $ErrorActionPreference = 'Stop'
     if (-not $Config.Setup.Notification.Enabled) { return @{ Shown = $false; Reason = 'Disabled' } }
     try {
         if (-not (Test-ClipDesktop)) { return @{ Shown = $false; Reason = 'Headless' } }

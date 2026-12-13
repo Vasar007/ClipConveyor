@@ -13,7 +13,8 @@ try {
     $areas = Join-Path $project 'Sources/Setup'
 
     # Keep the test checkout separate from live job and credential adapters.
-    [IO.File]::WriteAllText("$areas/Schedule.ps1", @'
+    Add-Content -LiteralPath "$areas/Schedule.ps1" -Value @'
+function Get-ClipScheduleContext { throw 'This test cannot access a scheduler.' }
 function Set-ClipSchedule {
     param($Config, $ConfigPath, $EntryPath, $Role, $Action, [switch] $Apply)
     if (-not $Apply) { return @{ Status = 'Preview' } }
@@ -22,7 +23,7 @@ function Set-ClipSchedule {
         -not [IO.File]::Exists($ConfigPath)) { throw 'Incorrect job arguments.' }
     return @{ Status = 'Installed' }
 }
-'@)
+'@
     [IO.File]::WriteAllText("$areas/Credentials.ps1", @'
 function Get-ClipBotToken { throw 'No token is in the test store.' }
 function Read-Host {
@@ -74,6 +75,13 @@ function Set-ClipBotToken {
     Assert-Setup ($hooks -ceq 'other-hooks' -and -not [IO.Path]::Exists($work)) 'Setup replaced other hooks.'
     git -C $project config --local --unset core.hooksPath
     if ($LASTEXITCODE) { throw 'Cannot reset the test hook path.' }
+    $null = [IO.Directory]::CreateDirectory("$project/.git/hooks")
+    $other = Join-Path $project '.git/hooks/pre-commit'
+    [IO.File]::WriteAllText($other, '# Existing test hook')
+    Assert-SetupError { & $setup -ConfigPath $file -Apply } 'existing Git hook'
+    $null = git -C $project config --local --get core.hooksPath
+    Assert-Setup ($LASTEXITCODE -eq 1 -and [IO.File]::Exists($other)) 'Setup replaced an active hook.'
+    [IO.File]::Move($other, "$other.sample")
     $ready = & $setup -ConfigPath $file -Apply
     $hooks = git -C $project config --local --get core.hooksPath
     Assert-Setup ($ready.Status -eq 'Applied' -and $ready.Schedule -eq 'Keep' -and
@@ -84,8 +92,23 @@ function Set-ClipBotToken {
     $null = & $setup -ConfigPath $file -Apply
     Assert-Setup ([IO.File]::ReadAllText($sentinel) -ceq 'unchanged') 'Setup damaged previous work.'
     if ($IsLinux) {
+        $mode = [IO.File]::GetUnixFileMode($work)
+        Assert-Setup ($mode -eq [IO.UnixFileMode]'UserRead,UserWrite,UserExecute') 'The service needs a private work folder.'
         $job = & $setup -ConfigPath $file -Schedule Install -Apply
         Assert-Setup ($job.Schedule -eq 'Installed') 'The service job was not requested.'
+    }
+    else {
+        Assert-SetupError { & $setup -ConfigPath $file -Schedule Install -Apply } 'complete runner'
+    }
+    git -C $project config --local --unset core.hooksPath
+    if ($LASTEXITCODE) { throw 'Cannot prepare a checkout without active hooks.' }
+
+    foreach ($ambiguous in @('[]', '[null]', '["Live"]', 'true')) {
+        $malformed = '{"Setup":{"Paths":{"Work":' + (ConvertTo-Json "$work/unsure") +
+            '}},"Telegram":{"Mode":' + $ambiguous + '}}'
+        [IO.File]::WriteAllText($file, $malformed)
+        Assert-SetupError { & $setup -ConfigPath $file -StoreToken -Apply } 'Telegram.Mode'
+        Assert-Setup (-not [IO.Path]::Exists("$work/unsure")) 'An invalid mode reached the token store.'
     }
 
     foreach ($role in 'PC', 'Service') {
@@ -103,6 +126,8 @@ function Set-ClipBotToken {
         $saved = & $setup -ConfigPath $file -Apply -StoreToken
         Assert-Setup ($saved.TokenOnly -and $saved.Status -eq 'Applied' -and
             [IO.File]::Exists("$work/bootstrap-$role/prompt.flag")) 'Cannot store a token before ID discovery.'
+        $null = git -C $project config --local --get core.hooksPath
+        Assert-Setup ($LASTEXITCODE -eq 1) 'The first token prompt changed the Git configuration.'
     }
     $bootstrap.Setup.LocalTarget = 'PC'
     Write-SetupJson $file $bootstrap
@@ -140,6 +165,14 @@ function Set-ClipBotToken {
         Pipeline = @{ OfflineResult = $answer }
         Telegram = @{ Mode = 'Sandbox' }
     }
+    $pc.Setup.Paths.Taste = ''
+    Write-SetupJson $file $pc
+    Assert-SetupError { & $setup -ConfigPath $file } 'Paths.Taste'
+    $pc.Setup.Paths.Taste = "$work/taste"
+    $pc.Setup.Paths.Recorder = "$work/missing"
+    Write-SetupJson $file $pc
+    Assert-SetupError { & $setup -ConfigPath $file } 'existing recorder'
+    $pc.Setup.Paths.Recorder = $recorder
     Write-SetupJson $file $pc
     $plan = & $setup -ConfigPath $file
     Assert-Setup ($plan.RequiredTools -contains 'FFmpeg' -and $plan.RequiredTools -contains 'FFprobe' -and
@@ -154,9 +187,23 @@ function Set-ClipBotToken {
     Write-SetupJson $file $pc
     Assert-SetupError { & $setup -ConfigPath $file -Schedule Install } 'manifest'
     $pc.Recordings = @{ IntakeMode = 'Copy'; RemovalEnabled = $false; RetentionEnabled = $false }
+    foreach ($pattern in '[', @{}, 'no-capture') {
+        $pc.Recordings.NamePattern = $pattern
+        Write-SetupJson $file $pc
+        Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
+    }
+    $pc.Recordings.Allow = @()
+    $pc.Recordings.NamePattern = '\A.+ (?<saved>\d{8})\.mp4\z'
+    $pc.Recordings.SaveTimeFormat = 'yyyyMMdd'
     Write-SetupJson $file $pc
     $plan = & $setup -ConfigPath $file -Schedule Install
     Assert-Setup ($plan.ScheduleRequirements.Count -eq 0) 'Setup ignored explicit guard overrides.'
+    $null = [IO.Directory]::CreateDirectory("$recorder/example")
+    [IO.File]::WriteAllText("$recorder/example/no-date.mp4", '')
+    Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
+    [IO.File]::WriteAllText("$recorder/example/trial 20410101.MP4", '')
+    $valid = & $setup -ConfigPath $file
+    Assert-Setup ($valid.Status -eq 'Preview') 'Setup rejected a custom matching name.'
     $pc.Telegram = $service.Telegram
     Write-SetupJson $file $pc
     Assert-SetupError { & $setup -ConfigPath $file } 'saved answer'
@@ -167,14 +214,21 @@ function Set-ClipBotToken {
     $pc.Setup.Preset = 'Split'
     Write-SetupJson $file $pc
     Assert-SetupError { & $setup -ConfigPath $file } 'SshTarget'
-    $pc.Telegram.SshTarget = '-bad'
-    Write-SetupJson $file $pc
-    Assert-SetupError { & $setup -ConfigPath $file } 'SshTarget'
+    foreach ($aliasValue in '-bad', @(), @('two', 'names'), $true, 12345, ('alias' + [char]10)) {
+        $pc.Telegram.SshTarget = $aliasValue
+        Write-SetupJson $file $pc
+        Assert-SetupError { & $setup -ConfigPath $file } 'SshTarget'
+    }
     $pc.Telegram.SshTarget = 'publish'
     Write-SetupJson $file $pc
     $split = & $setup -ConfigPath $file
     Assert-Setup ('Ssh' -in $split.RequiredTools -and 'Claude' -in $split.RequiredTools) 'The split PC omitted SSH or Claude.'
     Assert-Setup (-not [IO.Path]::Exists($pc.Setup.Paths.Library)) 'An invalid plan or preview wrote PC files.'
+    $badPath = Join-Path $root.FullName '%TEMP%.json'
+    Write-SetupJson $badPath $pc
+    Assert-SetupError { & $setup -ConfigPath $badPath -Schedule Install } 'variable references'
+    Assert-SetupError { & $setup -ConfigPath $badPath -Apply -StoreToken -Schedule Install } 'variable references'
+    Assert-Setup (-not [IO.Path]::Exists($pc.Setup.Paths.Work)) 'The schedule path error came after a write.'
 
     $missing = Join-Path $root.FullName 'removed.json'
     $removed = & $setup -ConfigPath $missing -Schedule Remove -Apply
@@ -203,6 +257,12 @@ function Set-ClipBotToken {
     }
     Assert-Setup (-not [IO.Path]::Exists($pc.Setup.Paths.Archive)) 'Setup created an offline archive.'
     Assert-Setup (-not [IO.Path]::Exists($pc.Setup.Paths.GoldManifest)) 'Setup bypassed manifest creation.'
+    if ($IsLinux) {
+        Assert-SetupError { Invoke-ClipSetup -ConfigPath $file -Schedule Install -Apply } 'complete runner'
+        Write-SetupJson $file $service
+    }
+    [IO.File]::Delete("$project/Invoke-ClipConveyor.ps1")
+    Assert-SetupError { Invoke-ClipSetup -ConfigPath $file -Schedule Install -Apply } 'complete runner'
     "Setup passed $script:assertions assertions."
 }
 finally {

@@ -66,6 +66,14 @@ try {
         @{ Text = '{"Setup":{"Guard":{"MinFreeMemoryMB":-1}}}'; Error = 'resource limit' }
         @{ Text = '{"Setup":{"Guard":{"Processes":"app"}}}'; Error = 'array' }
         @{ Text = '{"Setup":{"Guard":{"Processes":["*"]}}}'; Error = 'executable names' }
+        @{ Text = '{"Setup":{"Guard":{"Processes":["Game.exe "]}}}'; Error = 'executable names' }
+        @{ Text = '{"Setup":{"Guard":{"Processes":["bin/Game"]}}}'; Error = 'executable names' }
+        @{ Text = '{"Telegram":{"Mode":"unknown"}}'; Error = 'Telegram.Mode' }
+        @{ Text = '{"Telegram":{"ServiceWork":"relative"}}'; Error = 'absolute' }
+        @{ Text = '{"Setup":{"Preset":"private-test-value"}}'; Error = 'supported.*preset' }
+        @{ Text = '{"Sample":{"Weight":1e500}}'; Error = 'number' }
+        @{ Text = '{"Sample":{"Weight":1e-500}}'; Error = 'number' }
+        @{ Text = '{"Sample":{"Weight":9223372036854775808}}'; Error = 'number' }
         @{ Text = '{"Setup":{"Tools":{"FFprobe":"./probe"}}}'; Error = 'absolute path' }
         @{ Text = '{"Setup":{"Schedule":{"ServiceMinutes":0}}}'; Error = 'schedule interval' }
         @{ Text = '{"Setup":{"Paths":{"Work":"relative"}}}'; Error = 'absolute' }
@@ -77,6 +85,8 @@ try {
     Write-SetupJson $file @{ Sample = @{ Nested = @(@{ Display = $synthetic }) } }
     Assert-SetupError { Get-ClipConfiguration $file } 'credentials'
     Assert-SetupError { Get-ClipConfiguration 'private.json' } 'absolute'
+    Write-SetupJson $file @{ Setup = @{ Paths = @{ Work = [IO.Path]::GetPathRoot($work) } } }
+    Assert-SetupError { Get-ClipConfiguration $file } 'file system root'
 
     $repo = Join-Path $root.FullName 'other'
     $null = [IO.Directory]::CreateDirectory("$repo/data")
@@ -85,6 +95,7 @@ try {
     Write-SetupJson $file $data
     Assert-SetupError { Get-ClipConfiguration $file } 'Git repository'
     Assert-SetupError { Get-ClipConfiguration "$repo/data/not-created.json" } 'Git repository'
+    Assert-SetupError { Invoke-ClipSetup -ConfigPath "$repo/data/removed.json" -Schedule Remove } 'Git repository'
     $data.Setup.Paths = @{ Work = $work; GoldManifest = "$repo/data/protected.json"; Archive = "$work/offline" }
     Write-SetupJson $file $data
     $metadata = Get-ClipConfiguration $file
@@ -93,6 +104,36 @@ try {
     $data.Setup.Paths.GoldManifest = "$project/metadata.json"
     Write-SetupJson $file $data
     Assert-SetupError { Get-ClipConfiguration $file } 'code checkout'
+
+    $absent = Join-Path $root.FullName 'planned'
+    foreach ($locations in @(
+        @{ Library = $absent; GoldManifest = $absent }
+        @{ GoldManifest = $absent; Taste = "$absent/guidance" }
+        @{ Quarantine = "$absent/deleted"; Library = "$absent/deleted/" }
+        @{ Recorder = $absent; Library = "$absent/imported" }
+        @{ Library = $absent; Archive = "$absent/archive" }
+        @{ Library = "$absent/data"; Quarantine = $absent }
+        @{ Library = $absent; Taste = "$absent/" }
+        @{ GoldManifest = "$work/Telegram" }
+    )) {
+        $locations.Work = $work
+        $data.Setup.Paths = $locations
+        Write-SetupJson $file $data
+        Assert-SetupError { Get-ClipConfiguration $file } 'separate'
+    }
+    Assert-Setup (-not [IO.Path]::Exists($absent)) 'An invalid layout created folders.'
+    $workspace = Join-Path $root.FullName 'occupied'
+    $null = [IO.Directory]::CreateDirectory($workspace)
+    [IO.File]::WriteAllText("$workspace/Telegram", 'keep')
+    foreach ($layout in @(
+        @{ Setup = @{ Paths = @{ Work = $workspace } } }
+        @{ Setup = @{ Paths = @{ Work = $work; Library = "$workspace/Telegram/" } } }
+        @{ Setup = @{ Paths = @{ Work = $work } }; Telegram = @{ ServiceWork = $workspace } }
+    )) {
+        Write-SetupJson $file $layout
+        Assert-SetupError { Get-ClipConfiguration $file } 'folder'
+    }
+    Assert-Setup ([IO.File]::ReadAllText("$workspace/Telegram") -ceq 'keep') 'The blocked file changed.'
 
     $linkedCheckout = Join-Path $root.FullName 'linked checkout'
     $null = [IO.Directory]::CreateDirectory($linkedCheckout)

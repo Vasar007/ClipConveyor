@@ -20,6 +20,29 @@ $config = @{
 }
 
 $checks = 0
+if ($IsWindows) {
+    $start = Get-ClipToastStartInfo
+    if ($start.ArgumentList[-1] -match '\.Show\s*\(' -or $start.Environment.ContainsKey('PSModulePath')) {
+        throw 'Toast preparation must isolate Windows PowerShell and omit delivery.'
+    }
+    $child = [Diagnostics.Process]::Start($start)
+    try {
+        $child.BeginOutputReadLine()
+        $child.BeginErrorReadLine()
+        if (-not $child.WaitForExit(30000)) {
+            $child.Kill()
+            $child.WaitForExit()
+            throw 'Windows toast preparation timed out.'
+        }
+        # A host without a desktop shortcut or with notifications disabled reports 2.
+        if ($child.ExitCode -notin 0, 2) { throw 'Windows could not prepare the notification.' }
+        $checks++
+    }
+    finally {
+        $child.Dispose()
+    }
+}
+
 function Assert-Guard {
     param([string] $Reason, [string] $Case)
 
@@ -59,10 +82,12 @@ function Read-ClipMemoryCounter {
     if ($null -ne $probe.Memory) { "MemAvailable: $($probe.Memory) kB" }
 }
 
-if ($IsWindows) {
+if ($IsWindows -or $IsLinux) {
     $folder = [IO.Directory]::CreateTempSubdirectory('clip-guard-')
     try {
-        foreach ($path in $folder.FullName, $folder.FullName.Replace('\', '/')) {
+        $paths = @($folder.FullName)
+        if ($IsWindows) { $paths += $folder.FullName.Replace('\', '/') }
+        foreach ($path in $paths) {
             $available = Get-ClipAvailableDiskSpace -Path $path
             if ($null -eq $available -or $available -lt 0) { throw 'The test volume is unavailable.' }
             $checks++
@@ -106,6 +131,12 @@ $probe.Running = @()
 Assert-Guard Unavailable 'The process list is unavailable'
 $guard.Processes = @()
 Assert-Guard Ready 'An empty list needs no process query'
+$config.Telegram = @{ Mode = 'Live' }
+$config.Setup.LocalTarget = 'PC'
+Assert-Guard Unavailable 'A live configuration lost its process list'
+$guard.Enabled = $false
+Assert-Guard Ready 'A live operator explicitly disabled the process guard'
+$config.Telegram.Mode = 'Sandbox'
 
 $guard.Enabled = $false
 $guard.Processes = @('builder')

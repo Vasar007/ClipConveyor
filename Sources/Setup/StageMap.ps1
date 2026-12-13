@@ -2,9 +2,13 @@ function Get-ClipStageMap {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)]
-        [ValidateSet('PCOnly', 'CloudMedia', 'Split', 'RemoteJudge', 'RemoteMedia', 'SharedLibrary')]
         [string] $Preset
     )
+
+    $ErrorActionPreference = 'Stop'
+    if ($Preset -notin 'PCOnly', 'CloudMedia', 'Split', 'RemoteJudge', 'RemoteMedia', 'SharedLibrary') {
+        throw 'Choose a supported setup preset.'
+    }
 
     $map = @{
         Intake = 'PC'
@@ -51,7 +55,7 @@ function Get-ClipStageMap {
 function Assert-ClipTarget {
     param([string] $Name, $Target, [bool] $Local)
 
-    if ($Name -notmatch '^[a-z0-9][a-z0-9_-]*$' -or
+    if ($Name -notmatch '\A[a-z0-9][a-z0-9_-]*\z' -or
         $Target -isnot [System.Collections.IDictionary] -or
         $Target['Kind'] -notin 'Windows', 'Linux', 'Storage' -or
         $Target['Address'] -isnot [string] -or $Target['RawAccess'] -isnot [bool] -or
@@ -113,6 +117,9 @@ function Assert-ClipStageAssignment {
         if ($transfer.From -eq $transfer.To -or $transfer.From -notin $Map.Guard) {
             throw 'Use distinct transfer targets and guard the upload on the source.'
         }
+        if (-not $Targets[$transfer.From].RawAccess) {
+            throw 'The transfer source needs raw file access.'
+        }
         if ($transfer.Contains('Via') -and ($transfer.Via -isnot [string] -or
             -not $Targets[$transfer.Via] -or $Targets[$transfer.Via].Kind -ne 'Storage')) {
             throw 'Set Transfer.Via to a storage share.'
@@ -137,6 +144,7 @@ function Resolve-ClipStageMap {
     Merge-ClipObject $Setup.Paths $target.Paths
     Merge-ClipObject $Setup.Tools $target.Tools
 
+    if ($Setup.Preset -isnot [string]) { throw 'Choose a supported setup preset.' }
     $preset = Get-ClipStageMap -Preset $Setup.Preset
     foreach ($stage in $Setup.StageMap.psbase.Keys) {
         if (-not $preset.ContainsKey($stage)) { throw 'The map contains an unknown stage.' }
@@ -147,6 +155,8 @@ function Resolve-ClipStageMap {
     $Setup.StageMap = $map
 
     if ($Setup.Preset -notin 'PCOnly', 'Split') { return $false }
+    if ($Setup.Targets.PC.Kind -ne 'Windows' -or
+        ($Setup.Preset -eq 'Split' -and $Setup.Targets.Service.Kind -ne 'Linux')) { return $false }
     if ($map.Transfer.psbase.Count -or $map.Guard.Length -ne 1 -or $map.Guard[0] -ne 'PC') {
         return $false
     }

@@ -14,6 +14,10 @@ $probe = Invoke-ClipTool $path @('-NoLogo', '-NoProfile', '-Command', 'Write-Out
 Assert-Setup ($probe.ExitCode -eq 1 -and $null -eq $probe.Output) 'A private reply escaped or the probe lost its exit code.'
 Assert-SetupError { Resolve-ClipExecutable 'relative/path' } 'executable name'
 Assert-SetupError { Resolve-ClipExecutable 'test*' } 'executable name'
+Assert-SetupError { Invoke-ClipTool $path @('-NoLogo', '-NoProfile', '-Command', 'Start-Sleep -Seconds 5') 1 } 'timed out'
+if ($IsWindows) {
+    Assert-SetupError { Resolve-ClipExecutable $PSCommandPath } 'native Windows executable'
+}
 
 $script:calls = [Collections.Generic.List[string]]::new()
 $script:fail = ''

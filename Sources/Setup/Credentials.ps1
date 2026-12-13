@@ -296,6 +296,7 @@ function Get-ClipBotToken {
     [OutputType([securestring])]
     param([Parameter(Mandatory)] [System.Collections.IDictionary] $Config)
 
+    $ErrorActionPreference = 'Stop'
     $location = Get-ClipTokenLocation -Config $Config
     Initialize-ClipTokenStore
     $store = Get-ClipTokenStore
@@ -315,6 +316,7 @@ function Set-ClipBotToken {
         [Parameter(Mandatory)] [securestring] $Token
     )
 
+    $ErrorActionPreference = 'Stop'
     $location = Get-ClipTokenLocation -Config $Config
     Initialize-ClipTokenStore
     if (![ClipConveyor.BotToken]::IsValid($Token)) {
