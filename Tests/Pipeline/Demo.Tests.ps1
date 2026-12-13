@@ -2,9 +2,12 @@
 $ErrorActionPreference = 'Stop'
 $project = [IO.Path]::GetFullPath("$PSScriptRoot/../..")
 $folder = [IO.Directory]::CreateTempSubdirectory('clip-demo-test-')
-$previous = $env:TEMP, $env:TMPDIR
+$previous = $env:TEMP, $env:TMP, $env:TMPDIR
 try {
-    $env:TEMP = $env:TMPDIR = $folder.FullName
+    $env:TEMP = $env:TMP = $env:TMPDIR = $folder.FullName
+    if ([IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -ne $folder.FullName) {
+        throw 'The demo test needs a temporary folder that it can clean up.'
+    }
     $demo = & "$project/Examples/Invoke-ClipDemo.ps1" -Split
     if ($demo -isnot [Collections.IDictionary] -or $demo.ConfigPath -eq $demo.ServiceConfigPath) {
         throw 'The demo needs separate local configurations for the PC and the service.'
@@ -42,7 +45,7 @@ try {
     Write-Output 'Split demo and replay passed.'
 }
 finally {
-    $env:TEMP, $env:TMPDIR = $previous
+    $env:TEMP, $env:TMP, $env:TMPDIR = $previous
     $temp = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath())
     if ($folder.Name.StartsWith('clip-demo-test-') -and $folder.Parent.FullName -eq $temp -and !$folder.LinkTarget) {
         Remove-Item -LiteralPath $folder.FullName -Recurse -Force
