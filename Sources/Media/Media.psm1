@@ -323,10 +323,20 @@ function Write-MediaFile {
     Invoke-MediaTool FFmpeg $arguments $Config
 }
 
+function Assert-MediaGuard {
+    param([scriptblock] $Guard)
+
+    if ($null -ne $Guard) {
+        $allowed = & $Guard
+        if ($allowed -is [bool] -and $allowed) { return }
+    }
+    throw [OperationCanceledException]::new('Media work was paused.')
+}
+
 function Write-ShareFile {
     param(
         [IDictionary] $Raw, [string] $Target, [IDictionary] $Info,
-        [IDictionary] $Interval, [IDictionary] $Frame, [IDictionary] $Config
+        [IDictionary] $Interval, [IDictionary] $Frame, [IDictionary] $Config, [scriptblock] $Guard
     )
 
     $media = $Config.Media
@@ -340,6 +350,7 @@ function Write-ShareFile {
     for ($attempt = 1; $attempt -le $media.EncodeAttempts; $attempt++) {
         if ($rate -le 0) { throw 'The size limit leaves no room for video.' }
         $encode = $options + @('-b:v', [long] $rate, '-maxrate:v', [long] $rate, '-bufsize:v', [long] ($rate * 2))
+        Assert-MediaGuard $Guard
         Write-MediaFile $Raw.Path $Target $Interval.Seek $Interval.Time $encode $Config ($Info.VideoStart - $Info.StartTime)
         $size = [FileInfo]::new($Target).Length
         if ($size -lt $maximum) { return }
@@ -423,13 +434,14 @@ function Test-ClipOutput {
 function Write-TrimFile {
     param(
         [IDictionary] $Raw, [string] $Target, [IDictionary] $Info,
-        [IDictionary] $Interval, [IDictionary] $Config
+        [IDictionary] $Interval, [IDictionary] $Config, [scriptblock] $Guard
     )
 
     $key = Get-CutStart $Raw.Path $Interval.Start $Info $Config
     $length = $Interval.Length + ($Interval.Start - $key.Start)
     $seek = $key.Start.ToString('0.######', [CultureInfo]::InvariantCulture)
     $time = $length.ToString('0.######', [CultureInfo]::InvariantCulture)
+    Assert-MediaGuard $Guard
     Write-MediaFile $Raw.Path $Target $seek $time @('-map', '0:a?', '-c', 'copy') $Config ($Info.VideoStart - $Info.StartTime)
     $first = Get-VideoPacket $Target '%+#1' $Config
     if ($first.flags -notlike 'K*' -or $first.data_hash -ne $key.Hash) {
@@ -441,7 +453,7 @@ function Write-TrimFile {
 function Write-ClipOutput {
     param(
         [string] $Kind, [IDictionary] $Raw, [IDictionary] $Candidate,
-        [IDictionary] $Config, [string] $OutputPath, [scriptblock] $BeforePublish
+        [IDictionary] $Config, [string] $OutputPath, [scriptblock] $BeforePublish, [scriptblock] $Guard
     )
 
     $directory = Get-MediaDirectory $Kind $Raw $Config
@@ -462,7 +474,7 @@ function Write-ClipOutput {
     try {
         if ($Kind -eq 'Share') {
             $frame = Get-ShareFrame $source $Raw.Game $Config.Media
-            Write-ShareFile $Raw $temporary $source $interval $frame $Config
+            Write-ShareFile $Raw $temporary $source $interval $frame $Config $Guard
             $result = Read-CheckedOutput $temporary $interval.Length $Kind $Config 0
             if ($result.Width -ne $frame.Width -or $result.Height -ne $frame.Height -or
                 $result.AudioTracks -ne [Math]::Min(1, $source.AudioTracks)) {
@@ -470,7 +482,7 @@ function Write-ClipOutput {
             }
         }
         else {
-            $length = Write-TrimFile $Raw $temporary $source $interval $Config
+            $length = Write-TrimFile $Raw $temporary $source $interval $Config $Guard
             $result = Read-CheckedOutput $temporary $length $Kind $Config 0
             if ($result.VideoCodec -ne $source.VideoCodec -or $result.Width -ne $source.Width -or
                 $result.Height -ne $source.Height -or ($result.AudioCodecs -join ',') -ne ($source.AudioCodecs -join ',')) {
@@ -493,12 +505,13 @@ function New-ClipShare {
         [Parameter(Mandatory)] [IDictionary] $Candidate,
         [Parameter(Mandatory)] [IDictionary] $Config,
         [string] $OutputPath,
-        [scriptblock] $BeforePublish
+        [scriptblock] $BeforePublish,
+        [scriptblock] $Guard = { $true }
     )
 
     $ErrorActionPreference = 'Stop'
     if ($PSCmdlet.ShouldProcess('Review video', 'Encode the clip')) {
-        Write-ClipOutput Share $Raw $Candidate $Config $OutputPath $BeforePublish
+        Write-ClipOutput Share $Raw $Candidate $Config $OutputPath $BeforePublish $Guard
     }
 }
 
@@ -509,12 +522,13 @@ function New-ClipTrim {
         [Parameter(Mandatory)] [IDictionary] $Candidate,
         [Parameter(Mandatory)] [IDictionary] $Config,
         [string] $OutputPath,
-        [scriptblock] $BeforePublish
+        [scriptblock] $BeforePublish,
+        [scriptblock] $Guard = { $true }
     )
 
     $ErrorActionPreference = 'Stop'
     if ($PSCmdlet.ShouldProcess('Approved clip', 'Copy the video and audio tracks')) {
-        Write-ClipOutput Trim $Raw $Candidate $Config $OutputPath $BeforePublish
+        Write-ClipOutput Trim $Raw $Candidate $Config $OutputPath $BeforePublish $Guard
     }
 }
 

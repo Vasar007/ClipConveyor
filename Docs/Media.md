@@ -75,6 +75,13 @@ Keep `SavedAt` as an ISO timestamp with its original offset or as a
 `DateTimeOffset`. For names with `{time}`, Media rejects a `DateTime`.
 `ConvertFrom-Json` can turn an ISO string into that type.
 
+Both writers accept a trusted `-Guard` script block in code. The writer
+calls it without arguments before each cut or encode, including each retry.
+Return only Boolean `$true` to allow a write. Any other result or no result
+raises `System.OperationCanceledException`. A thrown guard error propagates.
+After a refusal, the writer skips publication and the `BeforePublish`
+callback. Omit `-Guard` to run without this restriction.
+
 ## Configuration
 
 Setup loads the [defaults](../Sources/Media/Defaults.json) under `Media`.
