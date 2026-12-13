@@ -1,0 +1,8 @@
+{
+  "Convert": true,
+  "MaxFilesPerRun": 10,
+  "DailyGameLimit": 0,
+  "OfflineResult": "",
+  "ManualReview": false,
+  "ApprovedIds": []
+}

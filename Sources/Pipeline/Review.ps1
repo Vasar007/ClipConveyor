@@ -1,0 +1,230 @@
+using namespace System.Collections
+
+function Receive-ClipSnapshot {
+    param([IDictionary] $Run)
+
+    $snapshot = Invoke-ClipStep $Run Sync { Sync-ClipTelegram -Config $Run.Config }
+    if ($snapshot.Status -ne 'Synced') { throw 'The service did not return current decisions.' }
+    $Run.Reviews = @{}
+    foreach ($row in $snapshot.Raws) {
+        $Run.Reviews.Add($row.Id, $row)
+    }
+    Write-ClipTapUsage -Config $Run.Config -Role PC -Events $snapshot.Events
+    return $snapshot
+}
+
+function Merge-ClipDecision {
+    param([IDictionary] $Raw, [IDictionary] $Review)
+
+    $choice = $Review['RawDecision']
+    if ($choice) {
+        if ($choice -notin 'Keep', 'Remove', 'Archive' -or ($Raw.RawDecision -and $Raw.RawDecision -ne $choice)) {
+            throw 'The recording decisions disagree.'
+        }
+        $Raw.RawDecision = $choice
+        $Raw.RawActor = 'Owner'
+    }
+    foreach ($candidate in $Raw.Candidates) {
+        $matchesById = @($Review.Candidates | Where-Object Id -CEQ $candidate.Id)
+        if ($matchesById.Count -gt 1) { throw 'The service repeated a candidate ID.' }
+        if ($matchesById.Count) {
+            $remote = $matchesById[0]
+            $decision = $remote.Decision
+            if ($decision -notin 'Pending', 'Post', 'Drop', 'Expired' -or
+                ($candidate.Decision -ne 'Pending' -and $candidate.Decision -ne $decision)) {
+                throw 'The candidate decisions disagree.'
+            }
+            if ($decision -eq 'Post' -and ($remote.Actor -ne 'Owner' -or
+                (!$candidate['MessageId'] -and !$remote['MessageId']))) {
+                throw 'The post has no owner approval on a review message.'
+            }
+            $candidate.Decision = $decision
+            foreach ($key in 'Actor', 'Caption', 'Tags', 'OwnerTags', 'Comments', 'DropReason', 'MessageId', 'FileId') {
+                if ($null -ne $remote[$key]) { $candidate[$key] = $remote[$key] }
+            }
+        }
+        if ($choice -and $candidate.Decision -eq 'Pending') {
+            $candidate.Decision = 'Drop'
+            $candidate.Actor = 'Owner'
+            $candidate.DropReason = 'raw decision'
+        }
+        if ($candidate.Decision -eq 'Expired') { $candidate.Actor = 'Job' }
+    }
+}
+
+function Submit-ClipPost {
+    param([IDictionary] $Run, [IDictionary] $Raw, [IDictionary] $Candidate)
+
+    if ($Candidate.Decision -ne 'Post' -or $Candidate.Actor -ne 'Owner') {
+        throw 'Only an approved candidate can enter the queue.'
+    }
+    $receipt = Invoke-ClipStep $Run Queue {
+        if (!(Test-ClipSavedOutput $Run $Candidate Share) -or !(Test-ClipSavedOutput $Run $Candidate Trim)) {
+            throw 'The posting queue needs a valid share copy and trim.'
+        }
+        Add-ClipPost -Config $Run.Config -Raw $Raw -Candidate $Candidate
+    } $Raw $Candidate
+    if ($receipt.Status -notin 'Queued', 'Posted' -or $receipt.Id -cne $Candidate.Id) {
+        throw 'The queue did not return a receipt for this clip.'
+    }
+    $Candidate.QueueStatus = $receipt.Status
+    $Candidate.Stocked = $receipt.Stocked
+    if ($receipt.Status -eq 'Queued' -and !$receipt.Stocked) { $null = $Run.PendingStock.Add($Raw.Id) }
+    $null = Save-ClipRecord -Config $Run.Config -Record $Raw
+}
+
+function Sync-ClipStock {
+    param([IDictionary] $Run, [IDictionary] $Snapshot)
+
+    foreach ($entry in $Snapshot.Queue) {
+        $raw = $Run.Records[$entry.RawId]
+        if (!$raw -or $raw['Flow'] -ne 'Review' -or $raw['Transfer']) { continue }
+        $candidate = @($raw.Candidates | Where-Object Id -CEQ $entry.Id)
+        if ($candidate.Count -ne 1 -or $candidate[0].Decision -ne 'Post') {
+            throw 'A queue entry does not match an approved candidate.'
+        }
+        $clip = $candidate[0]
+        if ($entry.Stocked -or $Snapshot.StockFull) {
+            if (!$entry.Stocked) { $null = $Run.PendingStock.Add($raw.Id) }
+            if (!$clip['QueueStatus'] -or $clip['Stocked'] -ne $entry.Stocked) {
+                $clip.QueueStatus = 'Queued'
+                $clip.Stocked = $entry.Stocked
+                $null = Save-ClipRecord -Config $Run.Config -Record $raw
+            }
+            continue
+        }
+        if (!(Test-ClipCapacity $Run $raw -Notify)) { return }
+        Submit-ClipPost $Run $raw $clip
+    }
+}
+
+function Invoke-ClipDisposition {
+    param([IDictionary] $Run, [IDictionary] $Raw)
+
+    $config = $Run.Config
+    $recycle = $Raw.Status -eq 'Quarantined'
+    $move = $Raw.RawDecision -in 'Remove', 'Archive'
+    $retain = !$Raw.RawDecision -and $Raw.CandidatesAt -and $Raw.Candidates.Count -and $config.Recordings.RetentionEnabled -and
+        $Raw.Candidates.Decision -notcontains 'Post'
+    if (!$move -and !$retain -and !$recycle) { return }
+    if ($Raw.Status -in 'Archived', 'Recycled') { return }
+    # A saved choice cannot start a move after the service loses that choice.
+    if ($move -and !$Raw['Transfer']) {
+        $remote = $Run.Reviews[$Raw.Id]
+        if (!$remote -or $remote['RawDecision'] -ne $Raw.RawDecision) {
+            $Run.Report.Status = 'Failed'
+            $Run.Report.Step = 'Sync'
+            $Run.Report.Reason = 'DecisionUnavailable'
+            $Run.Report.Failed++
+            $Run.Stop = $true
+            return
+        }
+    }
+    $preview = Invoke-ClipCleanup -Config $config -Id $Raw.Id -DryRun
+    if ($preview.Status -in 'Skipped', 'Protected', 'Pending') { return }
+    if ($preview.Status -notin 'Planned', 'Unverified', 'Unavailable') { throw 'Unknown cleanup plan.' }
+
+    $callbacks = @{
+        VerifyOutput = {
+            param($clip)
+            return (Test-ClipSavedOutput $Run $clip Share) -and (Test-ClipSavedOutput $Run $clip Trim)
+        }
+        Expire = {
+            param($record)
+            $answer = Invoke-ClipStep $Run Expire {
+                Close-ClipReview -Config $Run.Config -Raw $record
+            } $record
+            if ($answer.Status -ne 'Expired' -or $answer.Candidates.Count -ne $record.Candidates.Count) { return $false }
+            foreach ($item in $record.Candidates) {
+                $rows = @($answer.Candidates | Where-Object Id -CEQ $item.Id)
+                $expected = if ($item.Decision -eq 'Pending') { 'Expired' } else { $item.Decision }
+                if ($rows.Count -ne 1 -or $rows[0].Decision -cne $expected) { return $false }
+            }
+            Merge-ClipDecision $record $answer
+            return !$record.RawDecision -and $record.Candidates.Decision -notcontains 'Post'
+        }
+        Interactive = $IsWindows -and [Environment]::UserInteractive -and
+            ([Diagnostics.Process]::GetCurrentProcess().SessionId -gt 0)
+    }
+    $action = $preview
+    if ($preview.Status -eq 'Planned') {
+        if (!(Test-ClipCapacity $Run $Raw -Notify)) { return }
+        $action = Invoke-ClipStep $Run Cleanup {
+            Invoke-ClipCleanup -Config $config -Id $Raw.Id @callbacks
+        } $Raw
+    }
+    if ($action.Status -eq 'Unverified' -and ($recycle -or $action['Action'] -eq 'Recycle')) {
+        $current = $action.Record
+        $current.RecycleHold = $true
+        $Run.Records[$Raw.Id] = Save-ClipRecord -Config $config -Record $current
+        $Run.Report.Status = 'Failed'
+        $Run.Report.Failed++
+        $Run.Report.Reason = 'RecycleUnverified'
+        $Run.Report.Step = 'Cleanup'
+        $Run.Stop = $true
+        return
+    }
+    if ($action.Status -in 'Unavailable', 'Unverified') {
+        $Run.Report.Status = 'Failed'
+        $Run.Report.Failed++
+        $Run.Report.Step = 'Cleanup'
+        $Run.Report.Reason = if ($action.Status -eq 'Unverified') { 'OutputUnverified' }
+            elseif ($Raw.RawDecision -eq 'Archive' -or $action['Action'] -eq 'Archive') { 'ArchiveUnavailable' }
+            else { 'RecordingUnavailable' }
+        $Run.Stop = $true
+        return
+    }
+    if ($action['Record']) {
+        $current = $action.Record
+        $Run.Records[$Raw.Id] = $current
+        foreach ($candidate in $current.Candidates) {
+            Remove-ClipReviewCopy $Run $current $candidate
+        }
+    }
+}
+
+function Send-ClipBatchReview {
+    param([IDictionary] $Run, [IDictionary] $Raw)
+
+    foreach ($candidate in $Raw.Candidates) {
+        if ($candidate.Decision -ne 'Pending' -or $candidate['MessageId']) { continue }
+        $receipt = Invoke-ClipStep $Run Review {
+            if (!(Test-ClipSavedOutput $Run $candidate Share)) {
+                throw 'The review needs a valid share copy.'
+            }
+            Send-ClipReview -Config $Run.Config -Raw $Raw -Candidate $candidate
+        } $Raw $candidate
+        if ($receipt.Status -eq 'Closed') {
+            $null = Receive-ClipSnapshot $Run
+            Merge-ClipDecision $Raw $Run.Reviews[$Raw.Id]
+            if ($candidate.Decision -eq 'Pending') { throw 'The service did not close the review.' }
+        }
+        else {
+            if ($receipt.Status -ne 'Sent' -or !$receipt.MessageId -or !$receipt.FileId) {
+                throw 'The review has no receipt.'
+            }
+            $candidate.MessageId = $receipt.MessageId
+            $candidate.FileId = $receipt.FileId
+        }
+        $null = Save-ClipRecord -Config $Run.Config -Record $Raw
+    }
+}
+
+function Invoke-ClipReview {
+    param([IDictionary] $Run, [IDictionary] $Raw)
+
+    Send-ClipBatchReview $Run $Raw
+    foreach ($candidate in $Raw.Candidates) {
+        if ($candidate.Decision -in 'Drop', 'Expired') {
+            Remove-ClipReviewCopy $Run $Raw $candidate
+            continue
+        }
+        if ($candidate.Decision -eq 'Post' -and !$candidate['QueueStatus']) {
+            if (!(Test-ClipSavedOutput $Run $candidate Share)) { throw 'The approved share changed.' }
+            Confirm-ClipOutput $Run $Raw $candidate Trim
+            if ($Run.Stop) { return }
+            Submit-ClipPost $Run $Raw $candidate
+        }
+    }
+    Invoke-ClipDisposition $Run $Raw
+}
