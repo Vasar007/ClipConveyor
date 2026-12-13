@@ -35,10 +35,6 @@ try {
     foreach ($path in '.gitignore', '.githooks/pre-commit', 'Tools/Test-RepositoryData.ps1', 'Tools/RepositoryData.psd1') {
         Copy-Item -LiteralPath "$source/$path" -Destination "$repo/$path"
     }
-    if (-not $IsWindows) {
-        chmod +x "$repo/.githooks/pre-commit"
-    }
-
     $paths = foreach ($extension in 'mp4', 'mkv', 'mov', 'avi', 'webm', 'wav', 'mp3', 'm4a', 'aac') {
         "clip.$extension"
         "clip.$($extension.ToUpperInvariant())"
