@@ -1,0 +1,14 @@
+{
+  "Allow": [],
+  "Skip": [],
+  "GameMap": {},
+  "NamePattern": "\\A.+ (?<saved>\\d{4}\\.\\d{2}\\.\\d{2} - \\d{2}\\.\\d{2}\\.\\d{2})\\.\\d{2}\\.DVR\\.mp4\\z",
+  "SaveTimeFormat": "yyyy.MM.dd - HH.mm.ss",
+  "CutoffHour": 3,
+  "StabilitySeconds": 1,
+  "IntakeMode": "Move",
+  "RemovalEnabled": true,
+  "QuarantineDays": 14,
+  "RetentionEnabled": true,
+  "RetentionDays": 30
+}
