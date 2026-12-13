@@ -57,7 +57,7 @@ function Assert-DelayedVideo {
 
     $path = Join-Path $Folder 'delayed.mp4'
     & ffmpeg -nostdin -v error -n -f lavfi -i 'testsrc2=s=160x90:r=50:d=2' `
-        -f lavfi -i 'sine=r=48000:d=2' -vf 'setpts=PTS+1' -fps_mode:v passthrough `
+        -f lavfi -i 'sine=r=48000:d=2' -vf 'setpts=PTS+15' -fps_mode:v passthrough `
         -c:v libx264 -threads:v 2 -preset veryfast -bf 0 -g 25 -c:a aac -threads:a 1 -output_ts_offset 1 $path
     if ($LASTEXITCODE -ne 0) { throw 'FFmpeg failed to offset the first video frame.' }
     $timing = & ffprobe -v error -select_streams V:0 -show_entries stream=start_time:format=start_time -of json -i $path |
@@ -67,9 +67,17 @@ function Assert-DelayedVideo {
         throw 'The test needs a nonzero start time with audio before video.'
     }
 
-    $cut = New-ClipTrim -Raw @{ Path = $path } -Candidate @{ Start = 0; End = 1 } -Config $Config
-    if (-not (Test-ClipOutput $cut.Path 1 $Config -Kind Trim)) {
-        throw 'The first picture must remain available for a cut from zero.'
+    $expected = 2 + [double] $timing.streams[0].start_time - $origin
+    if ([Math]::Abs((Get-ClipMediaInfo $path $Config).Duration - $expected) -gt 0.001) {
+        throw 'The recording duration must include the lead before the first picture.'
+    }
+    $recording = @{ Path = $path; Game = 'Test'; SavedAt = '2001-02-03T04:05:06Z' }
+    $interval = @{ Start = 0; End = 1 }
+    $cut = New-ClipTrim $recording $interval $Config
+    $share = New-ClipShare $recording $interval $Config
+    if (-not (Test-ClipOutput $cut.Path 1 $Config -Kind Trim) -or
+        -not (Test-ClipOutput $share.Path 1 $Config -Kind Share)) {
+        throw 'The first picture must remain available in both outputs from zero.'
     }
 }
 

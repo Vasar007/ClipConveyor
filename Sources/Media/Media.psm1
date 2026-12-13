@@ -89,9 +89,15 @@ function Read-MediaInfo {
     if (-not $video -or $video.width -le 0 -or $video.height -le 0) {
         throw [InvalidDataException]::new('The file has no video stream.')
     }
+    $origin = [double] $probe.format['start_time']
+    $firstPicture = [double] ($video['start_time'] ?? $origin)
     $duration = [double] ($video['duration'] ?? $probe.format['duration'])
     if (-not [double]::IsFinite($duration) -or $duration -le 0) {
         throw [InvalidDataException]::new('The video duration is invalid.')
+    }
+    # Clip times start at the beginning of the recording, even when audio comes first.
+    if ($null -ne $video['duration']) {
+        $duration += [Math]::Max(0.0, $firstPicture - $origin)
     }
     return @{
         Duration = $duration
@@ -102,8 +108,8 @@ function Read-MediaInfo {
         AudioCodecs = @($audio | ForEach-Object { $_.codec_name })
         VideoTag = $video.codec_tag_string
         PixelAspect = $video['sample_aspect_ratio']
-        StartTime = [double] $probe.format['start_time']
-        VideoStart = [double] ($video['start_time'] ?? $probe.format['start_time'])
+        StartTime = $origin
+        VideoStart = $firstPicture
         ContainerDuration = [double] $probe.format['duration']
     }
 }
@@ -254,7 +260,8 @@ function Get-ShareFrame {
         return @{ Width = $width; Height = $height; Filter = "scale=$($width):$height" }
     }
     if ($rule.Action -eq 'Crop') {
-        $width = 2 * [Math]::Floor($Info.Height * $limit * $pixelHeight / $pixelWidth / 2)
+        # A floating point error just below an even width can drop two columns.
+        $width = 2 * [Math]::Floor($Info.Height * $limit * $pixelHeight / $pixelWidth / 2 + 0.000001)
         return @{ Width = $width; Height = $Info.Height; Filter = "crop=$($width):$($Info.Height)" }
     }
     throw 'Set the wide frame action to Scale or Crop.'
@@ -300,7 +307,11 @@ function Write-MediaFile {
     if ($threads -le 0) { throw 'Set a positive number of media threads.' }
     $arguments = @(
         '-nostdin', '-hide_banner', '-v', 'error', '-n', '-filter_threads', $threads,
-        '-filter_complex_threads', $threads, '-threads', $threads, '-ss', $Seek,
+        '-filter_complex_threads', $threads, '-threads', $threads
+    )
+    # Even a seek to zero can skip audio packets before the first video keyframe.
+    if ($Seek -ne '0') { $arguments += @('-ss', $Seek) }
+    $arguments += @(
         '-protocol_whitelist', 'file', '-f', 'mov', '-i', $Source,
         '-t', $Time, '-map', '0:V:0', '-map_metadata', '-1', '-map_chapters', '-1'
     ) + $Options + @('-movflags', '+faststart', '-f', 'mp4', $Target)

@@ -25,6 +25,9 @@ flowchart TD
 1. Call `Get-ClipMediaInfo -Path $path -Config $config` to read the recording.
    It returns `Duration` in seconds, `Width`, `Height`, `VideoCodec` and the
    `AudioTracks` count.
+   The duration runs from the recording start to the video end.
+   If audio begins first, the duration includes that lead.
+   If the video track lacks a duration, Media uses the container duration.
 2. Call `New-ClipShare` before review. It gives each audio track equal
    weight in one AAC mix. This reduces the risk of clipping. A quiet
    microphone still takes its share of the mix. Media encodes a single
@@ -37,6 +40,8 @@ flowchart TD
 ## Try a generated recording
 
 Use PowerShell 7.4 or later and FFmpeg with ffprobe, libx264 and AAC.
+The Linux tests passed with FFmpeg 8.0.1. The decode test needs
+`-fps_mode:v passthrough` and `-enc_time_base:v demux`.
 For HEVC software encoding, include libx265. Run from the repository root.
 This example creates files in a new temporary directory and prints its path.
 
@@ -67,7 +72,8 @@ Both commands return one hashtable with `Path`, `Duration` in seconds and
 `Size` in bytes. Use absolute paths and numeric times from the start of
 the recording. Use the game and save time from the recording register.
 Keep `SavedAt` as an ISO timestamp with its original offset or as a
-`DateTimeOffset`. A local `DateTime` can lose the original time zone.
+`DateTimeOffset`. For names with `{time}`, Media rejects a `DateTime`.
+`ConvertFrom-Json` can turn an ISO string into that type.
 
 ## Configuration
 
@@ -125,6 +131,7 @@ the extension. It never advances the minute.
    script block. Each writer calls it once after the temporary output
    passes the decode and format tests. It receives the absolute temporary
    path as its only argument. Read the file without changing it.
+   Set `$ErrorActionPreference = 'Stop'` inside the script block.
    Save the digest and the intended destination. To abort, throw an error.
    Media ignores the return value and never replaces an existing file.
    A power loss can leave a `.clip-<guid>.partial` file in that directory.

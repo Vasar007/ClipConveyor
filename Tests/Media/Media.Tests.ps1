@@ -133,6 +133,7 @@ try {
         @{ Codec = 'h264'; Source = '240x180'; Game = 'Center'; Share = '240x180'; Tracks = 2; Sound = 'Silence' }
         @{ Codec = 'h264'; Source = '352x160'; Game = 'Small'; Share = '224x102'; Tracks = 3; Sound = 'Noise' }
         @{ Codec = 'h264'; Source = '704x480'; Game = 'Center'; Share = '704x480'; Tracks = 0; PixelAspect = '40/33' }
+        @{ Codec = 'h264'; Source = '848x480'; Game = 'Center'; Share = '720x480'; Tracks = 0; PixelAspect = '32/27' }
     )
 
     $index = 0
