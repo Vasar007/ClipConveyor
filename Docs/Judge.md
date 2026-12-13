@@ -15,6 +15,7 @@ reach review. The module never cuts a clip or changes the recording.
 Use PowerShell 7.4 or later. A live run needs FFmpeg with libx264,
 FFprobe and a current Claude Code CLI with the normal login.
 Use trusted programs in `Setup.Tools.FFmpeg`, `FFprobe` and `Claude`.
+On Windows, point to the executable if a program name selects a batch file.
 Use absolute local paths for `Setup.Paths.Work` and `Setup.Paths.Taste`.
 Keep both folders private and outside Git.
 
@@ -59,6 +60,9 @@ flowchart TD
 The result includes `Candidates`, `CostUsd`, `InputTokens`,
 `OutputTokens` and `OverTokenBudget`. The pipeline owns the state,
 usage events and notices.
+If the video exceeds the approved duration, the judge stops before
+encoding or sending images. Refresh the recording and its approval.
+If the video is shorter, the judge uses the video duration.
 
 ## Understand the evidence
 
@@ -72,8 +76,9 @@ FFmpeg makes a silent proxy and pads the image to keep its shape.
 The overview samples a frame every three seconds. The interval grows
 for long files to keep the overview within `Evidence.MaxOverviewSheets`.
 Each zoom sheet holds a grid of four by four frames of 640 by 360 pixels.
-The judge sees up to three distinct microphone peaks and the final
-40 seconds. A short recording gets one zoom sheet.
+The judge sees the final 40 seconds and up to three earlier microphone
+peaks. The last window contributes no score to the earlier peaks.
+A recording of 40 seconds or less gets one zoom sheet.
 
 `Evidence.GameTrack` and `Evidence.MicTrack` select audio streams
 by position, starting at zero. The defaults are 0 and 1.
@@ -85,8 +90,15 @@ game guidance and selection rules. It sends no audio, transcript,
 proxy, library path or recording ID. The runner reads the
 [skill](../.claude/skills/clip-judge/SKILL.md) as the system prompt.
 It starts the CLI in an empty folder with built-in tools and MCP
-servers disabled. It requests a structured answer. A tool failure
-stops the run. The runner never retries with broader permissions.
+servers disabled. The CLI flags enforce these limits. The skill header
+prevents direct invocation. The runner excludes local instructions.
+Managed policies can still apply. The CLI must support `--restricted`
+and `--permission-prompts none`. A tool failure stops the run.
+The runner never retries with broader permissions.
+
+The judge marks its own temporary folders under `Work/Judge`.
+If a locked file prevents cleanup, the judge warns and keeps the result.
+The next run retries cleanup under the ledger lock.
 
 ## Read an offline answer
 
@@ -117,7 +129,9 @@ An empty `Candidates` array is valid.
 }
 ```
 
-The score ranges from zero to one. The game must match exactly.
+The score ranges from zero to one. Use numbers that fit a decimal
+without rounding. The game must match exactly. Leave hashtags, links
+and mentions out of the caption.
 Tags contain letters, decimal digits and underscores, with at least
 one letter. Omit the hash sign. The entire answer fails on a bad
 field, a repeated interval or a cut outside the recording.
@@ -148,12 +162,16 @@ uses an estimate. A response can take the cost past the limit.
 Leave room for that response. A capped call can report zero tokens
 and a positive cost. Input counts include reported cache usage.
 
+At or above the price limit, the judge returns `OverBudget` without clips.
 The ledger under `Work/Judge/usage` uses UTC days and one file per call.
 A lock keeps concurrent calls from spending the same allowance.
 The judge reserves the limit before launch. It records the actual
 estimate even for an invalid answer. If usage is unknown, the
 reservation stays in force. Do not remove it to retry the same day.
 Set either spending limit to zero to hold new calls.
+If a paid call fails with known usage, read `CostUsd`, `InputTokens`
+and `OutputTokens` from `$_.Exception.Data` in the catch block.
+Keep zero counts. Missing keys mean that the usage is unknown.
 
 ## Score private copies
 
@@ -195,6 +213,7 @@ if ($LASTEXITCODE) { throw 'Scoring failed.' }
 ## Run the tests
 
 Run each [test](../Tests/Judge) in a fresh PowerShell process.
+The media tests need FFmpeg with libx264 and FFprobe.
 Tests generate their own inputs and use a local CLI double.
 They require no login, model calls or downloaded media.
 

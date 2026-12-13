@@ -74,7 +74,9 @@ $last.Start = 80.25
 $last.End = $raw.Duration
 $last.Score = 1
 $unicodeTag = "`u{00e9}clair`u{0663}"
-$last.Tags = @('goal_2', $unicodeTag)
+$rareLetter = [char]::ConvertFromUtf32(0x20000)
+$last.Tags = @('goal_2', $unicodeTag, $rareLetter)
+$last.Caption = 'Finish #1'
 $pair = ConvertTo-Answer @($first, $last)
 $original = $raw + @{ Path = 'original.mp4' }
 $bounds = ConvertFrom-ClipJudgeResult -Json $pair -Raw $original -Config $config
@@ -83,7 +85,8 @@ $long = $bounds.Candidates | Where-Object End -EQ 200.25
 Assert-Result ($bounds.Candidates.Count -eq 2 -and $short.End -eq 5 -and $short.Score -eq 0 -and
     $short.Tags -is [array] -and $short.Tags.Count -eq 0) 'The minimum length and zero score are valid.'
 Assert-Result ($long.Start -eq 80.25 -and $long.Score -eq 1 -and $long.Tags -is [array] -and
-    ($long.Tags -join ',') -ceq "goal_2,$unicodeTag") 'The maximum length and Unicode tags are valid.'
+    ($long.Tags -join ',') -ceq "goal_2,$unicodeTag,$rareLetter" -and
+    $long.Caption -ceq 'Finish #1') 'Allow Unicode letters and plain number signs.'
 
 Assert-Result ($short.Id -cne $long.Id) 'Different intervals need different IDs.'
 $renamed = $raw + @{ Path = 'renamed.mp4' }
@@ -132,11 +135,14 @@ foreach ($case in $badAnswers.Keys) {
 }
 
 $badFields = [ordered]@{
-    Start = '"2.25"', 'false', '[2.25]', '-0.01', '1e999'
+    Start = '"2.25"', 'false', '[2.25]', '-0.01', '1e999', '-1e-29'
     End = '"10.25"', 'true', '[10.25]', '2', '7.249', '122.251', '1e999'
-    Score = '"0.75"', 'true', '[0.75]', '-0.01', '1.01', '1e999', 'NaN', 'Infinity'
-    Caption = '""', '"  "', '42', '["goal"]', ('"' + ('c' * 513) + '"')
-    Reason = '""', '"\t"', 'false', '["goal"]', ('"' + ('r' * 513) + '"')
+    Score = '"0.75"', 'true', '[0.75]', '-0.01', '1.01', '1e999', 'NaN', 'Infinity',
+        '-1e-29', '1.00000000000000000000000000001'
+    Caption = '""', '"  "', '42', '["goal"]', ('"' + ('c' * 513) + '"'),
+        '"Late goal #extra!"', ('"#' + $rareLetter + '"'), '"A\nB"', '"A\u202EB"',
+        '"Goal @example"', '"Visit https://example.invalid"', '"A\u2028B"'
+    Reason = '""', '"\t"', 'false', '["goal"]', ('"' + ('r' * 513) + '"'), '"A\nB"', '"A\u2066B"'
     Game = '"Other"', '"demo"', '["Demo"]', '42'
     Tags = '"goal"', '[null]', '[3]', '[["goal"]]', '[""]', '["#goal"]', '["42_"]',
         '["a b"]', '["goal!"]', '["goal\n"]', '["a","b","c","d","e","f"]', ('["' + ('a' * 257) + '"]')

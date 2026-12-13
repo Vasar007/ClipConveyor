@@ -40,7 +40,8 @@ try {
     $config.Judge.MaxTasteBytes = 3
     Assert-Refused { & $module { param($n, $c) Get-JudgeTaste $n $c } $name $config } 'The game guidance exceeds the size limit.'
 
-    foreach ($unsafe in '../escape', '..\escape', 'C:link', 'bad|name', 'NUL', 'com1.foo', 'a.', 'game ', '..') {
+    foreach ($unsafe in '../escape', '..\escape', 'C:link', 'bad|name', 'NUL', 'com1.foo', 'a.', 'game ', '..',
+        ('Game' + [char]0x202e)) {
         Assert-Refused { Initialize-ClipTaste -Game $unsafe -Config $config } 'Use one safe library name for the game.'
     }
     $private = Join-Path $temp.FullName 'private'

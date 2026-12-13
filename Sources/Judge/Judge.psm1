@@ -30,10 +30,16 @@ function Assert-JudgeGame {
     param ($Game)
 
     if ($Game -isnot [string] -or [string]::IsNullOrWhiteSpace($Game) -or
-        $Game -ne $Game.Trim() -or $Game -match '[<>:"/\\|?*\p{Cc}]|\.\z' -or
+        $Game -ne $Game.Trim() -or $Game -match '[<>:"/\\|?*]|\.\z' -or (Test-JudgeControl $Game) -or
         $Game -match '^(CON|AUX|NUL|PRN|(?:COM|LPT)[1-9\u00B9\u00B2\u00B3]) *(?:\.|$)') {
         throw 'Use one safe library name for the game.'
     }
+}
+
+function Test-JudgeControl {
+    param ([string] $Text)
+
+    return $Text -match '[\p{Cc}\p{Zl}\p{Zp}\u200E\u200F\u202A-\u202E\u2066-\u2069]'
 }
 
 function Assert-JudgeInput {
@@ -97,12 +103,39 @@ function Get-JudgeObject {
     return $fields
 }
 
+function Get-JudgeDecimal {
+    param ([JsonElement] $Element)
+
+    # Reject a rounded value that could move a time or a score inside its limit.
+    $number = $Element.GetDecimal()
+    $mantissa = ($Element.GetRawText() -split '[Ee]')[0]
+    $digits = $mantissa.Replace('.', '').Trim('-0')
+    if ($digits -cne $number.ToString([CultureInfo]::InvariantCulture).Replace('.', '').Trim('-0')) {
+        throw 'A judge number exceeds decimal precision.'
+    }
+    return $number
+}
+
+function Test-JudgeTag {
+    param ([string] $Text, [switch] $Prefix)
+
+    $hasLetter = $false
+    foreach ($rune in $Text.EnumerateRunes()) {
+        if ([Rune]::IsLetter($rune)) { $hasLetter = $true }
+        elseif (![Rune]::IsDigit($rune) -and $rune.Value -ne [int][char]'_') {
+            if ($Prefix) { break }
+            return $false
+        }
+    }
+    return $hasLetter
+}
+
 function Get-JudgeCandidate {
     param ([JsonElement] $Element, [IDictionary] $Raw, [IDictionary] $Judge)
 
     $fields = Get-JudgeObject $Element
-    $start = $fields.Start.GetDecimal()
-    $end = $fields.End.GetDecimal()
+    $start = Get-JudgeDecimal $fields.Start
+    $end = Get-JudgeDecimal $fields.End
     $length = $end - $start
     if ($start -lt 0 -or $end -gt (ConvertTo-JudgeDecimal $Raw.Duration) -or
         $length -lt (ConvertTo-JudgeDecimal $Judge.MinSeconds) -or
@@ -114,15 +147,17 @@ function Get-JudgeCandidate {
     $reason = $fields.Reason.GetString()
     $caption = $fields.Caption.GetString()
     foreach ($text in $reason, $caption) {
-        if ([string]::IsNullOrWhiteSpace($text) -or $text -match '\p{Cc}') {
+        if ([string]::IsNullOrWhiteSpace($text) -or (Test-JudgeControl $text)) {
             throw 'Invalid candidate text.'
         }
     }
+    if ($caption -match '(?:@\w+|(?:https?://|www\.|t\.me/)\S+)') { throw 'Keep links and mentions out of the caption.' }
+    foreach ($suffix in $caption.Split('#') | Select-Object -Skip 1) {
+        if (Test-JudgeTag $suffix -Prefix) { throw 'Keep hashtags out of the caption.' }
+    }
     $tags = @(foreach ($entry in $fields.Tags.EnumerateArray()) {
         $tag = $entry.GetString()
-        if ($tag -notmatch '\A[\p{L}\p{Nd}_]+\z' -or $tag -notmatch '\p{L}') {
-            throw 'Invalid tag.'
-        }
+        if (!(Test-JudgeTag $tag)) { throw 'Invalid tag.' }
         $tag
     })
 
@@ -132,7 +167,7 @@ function Get-JudgeCandidate {
         Id = [Convert]::ToHexString($hash, 0, 8).ToLowerInvariant()
         Start = $start
         End = $end
-        Score = $fields.Score.GetDecimal()
+        Score = Get-JudgeDecimal $fields.Score
         Reason = $reason
         Game = $Raw.Game
         Caption = $caption
@@ -165,6 +200,7 @@ function ConvertFrom-ClipJudgeResult {
         [Parameter(Mandatory)] [IDictionary] $Config
     )
 
+    $ErrorActionPreference = 'Stop'
     Assert-JudgeInput $Raw $Config.Judge
     $schema = Get-JudgeSchema $Config.Judge
     $document = $null
@@ -228,6 +264,7 @@ function Initialize-ClipTaste {
         [Parameter(Mandatory)] [IDictionary] $Config
     )
 
+    $ErrorActionPreference = 'Stop'
     $path = Get-JudgeTastePath $Game $Config
     $created = $false
     if (![File]::Exists($path) -and $PSCmdlet.ShouldProcess('Game guidance', 'Create')) {
@@ -253,13 +290,37 @@ function Get-JudgeTaste {
     return [File]::ReadAllText($path, [UTF8Encoding]::new($false, $true))
 }
 
+function Get-JudgeExecutable {
+    param ([string] $Executable)
+
+    if ([Path]::IsPathFullyQualified($Executable)) {
+        if (![File]::Exists($Executable)) { throw 'The configured program is missing.' }
+        $path = $Executable
+    }
+    elseif ($Executable -match '\A[a-z0-9_+.-]+\z') {
+        try {
+            $app = Get-Command -Name $Executable -CommandType Application -ErrorAction Stop | Select-Object -First 1
+            $path = $app.Source
+        }
+        catch [Management.Automation.CommandNotFoundException] {
+            throw 'The configured program is missing.'
+        }
+    }
+    else { throw 'Use a program name or an absolute executable path.' }
+    if ($IsWindows -and [Path]::GetExtension($path) -in '.bat', '.cmd') {
+        throw 'Use a native executable or a PowerShell script for the judge.'
+    }
+    return $path
+}
+
 function Invoke-JudgeProcess {
     param (
         [string] $Executable,
         [string[]] $Arguments,
         [string] $Directory,
         [int] $TimeoutSeconds,
-        [string] $InputLine
+        [string] $InputLine,
+        [ValidateSet('FFmpeg', 'FFprobe', 'Claude', 'Program')] [string] $Role = 'Program'
     )
 
     $info = [Diagnostics.ProcessStartInfo]::new()
@@ -271,21 +332,14 @@ function Invoke-JudgeProcess {
     $info.RedirectStandardError = $true
     $info.StandardInputEncoding = [UTF8Encoding]::new($false)
     $info.StandardOutputEncoding = [Encoding]::UTF8
-    if ([Path]::IsPathFullyQualified($Executable)) {
-        if (![File]::Exists($Executable)) { throw 'The configured program is missing.' }
-        $info.FileName = $Executable
-    }
-    elseif ($Executable -match '\A[a-z0-9_+.-]+\z') {
-        $info.FileName = (Get-Command -Name $Executable -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
-    }
-    else { throw 'Use a program name or an absolute executable path.' }
+    $info.FileName = Get-JudgeExecutable $Executable
 
     if ($info.FileName.EndsWith('.ps1', [StringComparison]::OrdinalIgnoreCase)) {
         $Arguments = @('-NoLogo', '-NoProfile', '-NonInteractive', '-File', $info.FileName) + $Arguments
         $info.FileName = [Path]::Combine($PSHOME, ($IsWindows ? 'pwsh.exe' : 'pwsh'))
     }
     foreach ($argument in $Arguments) { $info.ArgumentList.Add($argument) }
-    if ($InputLine) {
+    if ($Role -eq 'Claude') {
         # Use the normal login and keep alternate providers and inherited hooks out of the run.
         foreach ($key in @($info.Environment.Keys)) {
             if ($key -match '^(ANTHROPIC_|CLAUDE|MCP_|AWS_|BEDROCK_|GOOGLE_|AZURE_|NODE_OPTIONS$|BASH_ENV$)') {
@@ -299,28 +353,30 @@ function Invoke-JudgeProcess {
     $process = [Diagnostics.Process]::new()
     $process.StartInfo = $info
     $started = $false
-    $timeout = [int] ($TimeoutSeconds * 1000)
+    $deadline = [Threading.CancellationTokenSource]::new([TimeSpan]::FromSeconds($TimeoutSeconds))
     try {
         $started = $process.Start()
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.BaseStream.CopyToAsync([Stream]::Null)
-        if ($InputLine -and !$process.StandardInput.WriteLineAsync($InputLine).Wait($timeout)) {
-            throw 'Input timeout.'
+        if ($InputLine) {
+            $process.StandardInput.WriteLineAsync($InputLine).Wait($deadline.Token)
         }
         $process.StandardInput.Close()
-        if (!$process.WaitForExit($timeout) -or !$stdout.Wait($timeout) -or !$stderr.Wait($timeout)) {
-            throw 'Process timeout.'
-        }
+        $pending = [Threading.Tasks.Task[]] @($process.WaitForExitAsync(), $stdout, $stderr)
+        [Threading.Tasks.Task]::WaitAll($pending, $deadline.Token)
         return @{ ExitCode = $process.ExitCode; StdOut = $stdout.Result }
     }
     catch {
-        throw 'A judge program failed to start, timed out or closed a stream.'
+        if ($deadline.IsCancellationRequested) { throw "$Role timed out." }
+        if (!$started) { throw "$Role failed to start." }
+        throw "$Role closed a stream before the request finished."
     }
     finally {
         if ($started -and !$process.HasExited) {
             $process.Kill($true)
             $process.WaitForExit()
         }
+        $deadline.Dispose()
         $process.Dispose()
     }
 }
@@ -331,7 +387,7 @@ function Invoke-JudgeFFmpeg {
     $options = @('-nostdin', '-n', '-v', 'error', '-xerror', '-filter_threads', $Run.Threads,
         '-threads', $Run.Threads, '-protocol_whitelist', 'file')
     $result = Invoke-JudgeProcess -Executable $Run.Tools.FFmpeg -Arguments ($options + $Arguments) `
-        -Directory $Run.Directory -TimeoutSeconds $Run.Timeout
+        -Directory $Run.Directory -TimeoutSeconds $Run.Timeout -Role FFmpeg
     if ($result.ExitCode -ne 0) { throw 'FFmpeg failed to prepare the recording.' }
     if ($result.StdOut) { $result.StdOut }
 }
@@ -367,16 +423,17 @@ function Get-JudgeZoomStart {
     for ($i = 0; $i -lt $Mic.Count; $i++) {
         $sum[$i + 1] = $sum[$i] + [math]::Max(0, [int](20 * ($Mic[$i] - $median)))
     }
-    $windows = for ($i = 0; $i -le $tail -and $i -lt $Mic.Count; $i++) {
-        $score = $sum[[math]::Min($i + $Length, $Mic.Count)] - $sum[$i]
+    # The last sheet already covers these sounds. Score only the earlier peaks.
+    $cutoff = [math]::Min([int][math]::Floor($tail), $Mic.Count)
+    $windows = for ($i = 0; $i -lt $cutoff; $i++) {
+        $score = $sum[[math]::Min($i + $Length, $cutoff)] - $sum[$i]
         if ($score -gt 0) { @{ Start = $i; Score = $score } }
     }
     $starts = @()
     foreach ($window in $windows | Sort-Object -Property Score -Descending -Stable) {
         if ($starts.Where({ [math]::Abs($window.Start - $_) -lt $Length }, 'First').Count) { continue }
         $starts += $window.Start
-        # Audio has one value per second. A fractional tail can share the last peak.
-        if ($window.Start -ne [math]::Floor($tail)) { $window.Start }
+        $window.Start
         if ($starts.Count -eq $Count) { break }
     }
     $tail
@@ -431,7 +488,7 @@ function Invoke-JudgeEvidencePreparation {
         Threads = $e.Threads; Timeout = $Config.Judge.ToolTimeoutSeconds; Evidence = $e
     }
     $probe = Invoke-JudgeProcess -Executable $run.Tools.FFprobe -Directory $Directory -TimeoutSeconds $run.Timeout `
-        -Arguments @('-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
+        -Role FFprobe -Arguments @('-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
         'stream=codec_type,duration:stream_disposition=attached_pic:stream_tags=duration:format=duration',
         '-of', 'json', '-i', $Raw.Path)
     if ($probe.ExitCode -ne 0) { throw 'FFprobe could not read the recording.' }
@@ -445,6 +502,9 @@ function Invoke-JudgeEvidencePreparation {
         $duration = 3600 * [double]$Matches[1] + 60 * [double]$Matches[2] + [double]$Matches[3]
     }
     if (![double]::IsFinite($duration) -or $duration -le 0) { throw 'The video duration must be positive.' }
+    if ($duration -gt [double] $Raw.Duration) {
+        throw 'The video exceeds its approved duration. Refresh the recording before another run.'
+    }
     $run.Duration = $duration
 
     $fit = Get-JudgeFrameFilter $e.ProxyWidth $e.ProxyHeight
@@ -478,6 +538,9 @@ function Assert-JudgeConfiguration {
     }
     foreach ($key in 'MaxBudgetUsd', 'DailyBudgetUsd') {
         Assert-JudgeNumber $Judge[$key] -AllowZero
+    }
+    if ([long] $Judge.ToolTimeoutSeconds * 1000 -ge [uint32]::MaxValue) {
+        throw 'The program timeout exceeds the timer range.'
     }
     Assert-JudgeNumber $Judge.PreferredMinSeconds
     Assert-JudgeNumber $Judge.PreferredMaxSeconds
@@ -562,7 +625,7 @@ function Get-JudgeArgumentList {
         '--permission-mode', 'dontAsk', '--permission-prompts', 'none',
         '--strict-mcp-config', '--mcp-config', '{"mcpServers":{}}',
         '--disable-slash-commands', '--no-chrome', '--no-session-persistence',
-        '--settings', '{"disableAllHooks":true,"autoMemoryEnabled":false}',
+        '--settings', '{"disableAllHooks":true,"autoMemoryEnabled":false,"claudeMdExcludes":["**/*"]}',
         '--system-prompt', $skill,
         '--max-budget-usd', $Limit.ToString('0.############################', [CultureInfo]::InvariantCulture),
         '--max-turns', [string] $Judge.MaxTurns,
@@ -574,7 +637,7 @@ function Get-JudgeArgumentList {
 function Get-JudgeAllowance {
     param ([string] $Root, [IDictionary] $Judge)
 
-    $now = [DateTimeOffset]::UtcNow
+    $now = [DateTimeOffset] (Get-Date -AsUTC)
     $day = $now.ToString('yyyy-MM-dd', [CultureInfo]::InvariantCulture)
     $folder = [Path]::Combine($Root, 'usage', $day)
     Assert-JudgeLocalPath $folder -OutsideGit
@@ -685,7 +748,15 @@ function Invoke-JudgeRequest {
 
     # A crash or an unreadable reply must not free the same money for another call.
     Write-JudgeCharge $path $record
-    $process = Invoke-JudgeProcess -Executable $Config.Setup.Tools.Claude -Arguments $arguments -Directory $Directory -TimeoutSeconds $judge.ToolTimeoutSeconds -InputLine $Message
+    $launch = @{
+        Role = 'Claude'
+        Executable = $Config.Setup.Tools.Claude
+        Arguments = $arguments
+        Directory = $Directory
+        TimeoutSeconds = $judge.ToolTimeoutSeconds
+        InputLine = $Message
+    }
+    $process = Invoke-JudgeProcess @launch
     $reply = Read-JudgeResponse $process.StdOut
     $record.Status = 'Failed'
     foreach ($key in 'CostUsd', 'InputTokens', 'OutputTokens', 'Turns') {
@@ -709,7 +780,33 @@ function Invoke-JudgeRequest {
         $result.OverTokenBudget = $reply.InputTokens + $reply.OutputTokens -gt $judge.TokenBudget
         return $result
     }
+    catch {
+        foreach ($key in 'CostUsd', 'InputTokens', 'OutputTokens') {
+            $_.Exception.Data[$key] = $record[$key]
+        }
+        throw
+    }
     finally { Write-JudgeCharge $path $record -Update }
+}
+
+function Invoke-JudgeCleanup {
+    param ([string] $Root, [FileInfo] $Marker)
+
+    # A name alone gives no authority to remove a folder from an earlier run.
+    if ($Marker.Name -cnotmatch '\Arun-[0-9a-f]{32}\.pending\z') { return }
+    $name = [Path]::GetFileNameWithoutExtension($Marker.Name)
+    $folder = [DirectoryInfo]::new([Path]::Combine($Root, $name))
+    try {
+        if ($Marker.LinkTarget -or $Marker.Length -ne $name.Length -or
+            [File]::ReadAllText($Marker.FullName) -cne $name -or
+            [Path]::GetRelativePath($Root, $folder.FullName) -cne $name) { return }
+        Assert-JudgeLocalPath $folder.FullName -OutsideGit
+        if ($folder.Exists) { $folder.Delete($true) }
+        $Marker.Delete()
+    }
+    catch {
+        Write-Warning 'The judge could not remove temporary evidence. It will retry on the next run.' -WarningAction Continue
+    }
 }
 
 function Invoke-ClipJudge {
@@ -719,6 +816,7 @@ function Invoke-ClipJudge {
         [Parameter(Mandatory)] [IDictionary] $Config
     )
 
+    $ErrorActionPreference = 'Stop'
     Assert-JudgeInput $Raw $Config.Judge
     Assert-JudgeConfiguration $Config.Judge
     Assert-JudgeLocalPath $Raw.Path
@@ -736,17 +834,24 @@ function Invoke-ClipJudge {
     catch [IOException] {
         throw 'The judge ledger is busy or unavailable.'
     }
-    $run = $null
+    $marker = $null
     try {
+        foreach ($pending in [DirectoryInfo]::new($root).GetFiles('run-*.pending')) {
+            Invoke-JudgeCleanup $root $pending
+        }
         $allowance = Get-JudgeAllowance $root $Config.Judge
         if ($allowance.Limit -le 0) { return Get-JudgeResult 'OverBudget' }
+        foreach ($tool in 'Claude', 'FFprobe', 'FFmpeg') {
+            $null = Get-JudgeExecutable $Config.Setup.Tools[$tool]
+        }
         $name = 'run-' + [guid]::NewGuid().ToString('N')
         $run = New-Item -Path ([Path]::Combine($root, $name)) -ItemType Directory -ErrorAction Stop
+        $marker = New-Item -Path "$($run.FullName).pending" -ItemType File -Value $name -ErrorAction Stop
         $evidence = Invoke-JudgeEvidencePreparation -Raw $Raw -Config $Config -Directory $run.FullName
         $bounds = @{
             Id = $Raw.Id
             Game = $Raw.Game
-            Duration = [math]::Min([double] $Raw.Duration, [double] $evidence.Duration)
+            Duration = $evidence.Duration
         }
         $message = Get-JudgeMessage $evidence $bounds $Config $run.FullName
         $empty = $run.CreateSubdirectory('input')
@@ -756,10 +861,10 @@ function Invoke-ClipJudge {
         return Invoke-JudgeRequest $bounds $Config $empty.FullName $message $allowance
     }
     finally {
-        $lock.Dispose()
-        if ($run -and [Path]::GetRelativePath($root, $run.FullName) -ceq $name -and !$run.LinkTarget) {
-            [Directory]::Delete($run.FullName, $true)
+        try {
+            if ($marker) { Invoke-JudgeCleanup $root $marker }
         }
+        finally { $lock.Dispose() }
     }
 }
 

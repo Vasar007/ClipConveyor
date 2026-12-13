@@ -46,8 +46,47 @@ function Get-TestStream([string]$Path) {
     ($json | ConvertFrom-Json).streams
 }
 
+function Invoke-ProbeCase([double]$Approved, [string]$Probed) {
+    $record = @{ Duration = $Approved; Path = Join-Path $temp.FullName 'copy.mp4' } | ConvertTo-Json | ConvertFrom-Json -AsHashtable
+    $stubs = @{ Judge = $config.Judge; Setup = @{ Tools = @{ FFprobe = 'unused' } } }
+    & $module {
+        param($Raw, $Settings, $DurationText, $Check, $Work)
+        $Check.Video = @{ codec_type = 'video'; duration = $DurationText; disposition = @{ attached_pic = 0 } }
+        function Invoke-JudgeProcess {
+            @{ ExitCode = 0; StdOut = ConvertTo-Json @{ streams = @($Check.Video) } -Depth 4 }
+        }
+        function Invoke-JudgeFFmpeg { $Check.Calls++ }
+        function Invoke-JudgeSheet { param($Run, $Kind, $Start) @{ Kind = $Kind; Start = $Start; Duration = $Run.Duration } }
+        Invoke-JudgeEvidencePreparation $Raw $Settings $Work
+    } $record $stubs $Probed $track $temp.FullName
+}
+
 $temp = [IO.Directory]::CreateTempSubdirectory('clip-judge-evidence-')
 try {
+    $track = @{ Calls = 0 }
+    $failure = $null
+    try { $null = Invoke-ProbeCase 300 '600' }
+    catch { $failure = $_.Exception.Message }
+    Assert-Evidence ($failure -like 'The video exceeds its approved duration.*' -and !$track.Calls) 'Block stale durations before an encode.'
+    $restored = Invoke-ProbeCase 300.033333 '300.033333'
+    Assert-Evidence ($restored.Duration -eq 300.033333 -and $track.Calls -eq 1) 'Accept a precise duration after a JSON round trip.'
+
+    $peaks = [double[]]::new(200)
+    $peaks[39] = 1
+    $peaks[79] = 2
+    $peaks[119] = 3
+    $peaks[199] = 4
+    $starts = & $module { param($Mic) Get-JudgeZoomStart $Mic 200 40 3 } $peaks
+    Assert-Evidence (($starts -join ',') -ceq '80,40,0,160') 'A peak in the tail must not consume another zoom slot.'
+    $peaks = [double[]]::new(80)
+    $peaks[78] = 1
+    $starts = & $module { param($Mic) Get-JudgeZoomStart $Mic 80 40 3 } $peaks
+    Assert-Evidence (($starts -join ',') -ceq '40') 'An isolated late peak needs only the tail.'
+    $peaks = [double[]]::new(50)
+    $peaks[5] = 2
+    $starts = & $module { param($Mic) Get-JudgeZoomStart $Mic 50 40 3 } $peaks
+    Assert-Evidence (($starts -join ',') -ceq '0,10') 'Keep an earlier peak even if the sheets overlap.'
+
     # Gray changes each second. White bars mark the edges of the wide picture.
     $source = Join-Path $temp.FullName 'wide [sample].mkv'
     $video = "nullsrc=s=320x90:r=4:d=24,geq=lum='if(between(X,20,299),40+8*floor(T),235)':cb=128:cr=128"

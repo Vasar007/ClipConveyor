@@ -2,6 +2,7 @@
 name: clip-judge
 description: Choose short game highlights from the supplied images and levels.
 disable-model-invocation: true
+user-invocable: false
 allowed-tools: []
 ---
 
@@ -49,7 +50,8 @@ Use the exact field names and types in the schema.
 - Rate confidence with Score from zero to one.
 - Give a short factual Reason that cites the visible result.
 - Copy Game exactly.
-- Write a short Caption in CaptionLanguage with no hashtags or names.
+- Write a short Caption in CaptionLanguage.
+  Leave out hashtags, names, links and mentions.
 - Use Tags for short labels such as the mode or a comeback.
   Use only letters, decimal digits and underscores. Include a letter.
   Omit the hash sign. Use an empty array when no label fits.

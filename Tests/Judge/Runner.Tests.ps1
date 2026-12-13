@@ -59,6 +59,8 @@ $call = @{
     InputLine = [Console]::In.ReadLine()
     OnlyOne = $null -eq [Console]::In.ReadLine()
     Empty = [IO.Directory]::GetFileSystemEntries([Environment]::CurrentDirectory).Length -eq 0
+    Inherited = [bool]($env:ANTHROPIC_JUDGE_TEST_MARKER -or $env:CLAUDE_CODE_JUDGE_TEST_MARKER)
+    MemoryDisabled = $env:CLAUDE_CODE_DISABLE_AUTO_MEMORY -eq '1'
 }
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'capture.json'), (ConvertTo-Json $call -Compress))
 [Console]::Error.WriteLine('Never echo diagnostic text.')
@@ -78,7 +80,13 @@ $call = @{
     }
     $response = Join-Path $temp.FullName 'reply.json'
     [IO.File]::WriteAllText($response, (ConvertTo-Json $reply -Depth 6 -Compress))
-    $result = Invoke-ClipJudge -Raw $raw -Config $config
+    $env:ANTHROPIC_JUDGE_TEST_MARKER = 'test'
+    $env:CLAUDE_CODE_JUDGE_TEST_MARKER = 'test'
+    try { $result = Invoke-ClipJudge -Raw $raw -Config $config }
+    finally {
+        $env:ANTHROPIC_JUDGE_TEST_MARKER = $null
+        $env:CLAUDE_CODE_JUDGE_TEST_MARKER = $null
+    }
     Assert-Launch ($result.Status -ceq 'Ready' -and $result.Candidates.Count -eq 1 -and
         $result.Candidates[0].Caption -ceq $candidate.Caption) 'Require the structured result.'
     Assert-Launch ($result.CostUsd -eq 0.16d -and $result.InputTokens -eq 26 -and $result.OutputTokens -eq 3 -and
@@ -87,6 +95,7 @@ $call = @{
     $capture = [IO.File]::ReadAllText((Join-Path $temp.FullName 'capture.json'))
     $call = $capture | ConvertFrom-Json -AsHashtable
     Assert-Launch ($call.OnlyOne -and $call.Empty) 'Send one user message from an empty directory.'
+    Assert-Launch (!$call.Inherited -and $call.MemoryDisabled) 'Isolate the child from inherited provider configuration.'
     Assert-Launch (!$capture.Contains('hidden-fingerprint') -and !$capture.Contains('do not send') -and
         !$capture.Contains($temp.Name) -and !$capture.Contains('proxy.mp4')) 'Do not send source details.'
     $message = $call.InputLine | ConvertFrom-Json -AsHashtable
@@ -119,13 +128,14 @@ $call = @{
     Assert-Launch ((Get-Option '--input-format') -ceq 'stream-json' -and
         (Get-Option '--output-format') -ceq 'stream-json') 'Use the streaming message protocol.'
     $settings = Get-Option '--settings' | ConvertFrom-Json
-    Assert-Launch ($settings.disableAllHooks -and !$settings.autoMemoryEnabled -and
+    Assert-Launch ($settings.disableAllHooks -and !$settings.autoMemoryEnabled -and '**/*' -cin $settings.claudeMdExcludes -and
         '--bare' -cnotin $call.Options -and '--add-dir' -cnotin $call.Options -and
         '--dangerously-skip-permissions' -cnotin $call.Options) 'Keep the normal login without extra access.'
     $schema = Get-Option '--json-schema' | ConvertFrom-Json
     $skill = Get-Option '--system-prompt'
     Assert-Launch ($schema.properties.Candidates.maxItems -eq 7 -and
         !$schema.properties.Candidates.items.additionalProperties -and $skill.Contains('Candidates') -and
+        !$skill.Contains('allowed-tools') -and
         !(($call.Options -join ' ').Contains($guidance))) 'Use the general skill and the strict schema.'
 
     $candidate.End = 8
@@ -154,6 +164,18 @@ $call = @{
     }
     catch { $failure = $_.Exception.Message }
     Assert-Launch ($failure -like '*timed out*') 'A stalled child must stop at its timeout.'
+
+    $delay = 'Start-Sleep -Milliseconds 1800; $null = [Console]::ReadLine(); Start-Sleep -Milliseconds 1800'
+    [IO.File]::WriteAllText($cli, $delay)
+    $failure = $null
+    try {
+        $null = & $module {
+            param($tool, $dir)
+            Invoke-JudgeProcess -Executable $tool -Directory $dir -TimeoutSeconds 3 -InputLine ('a' * 1048576)
+        } $cli $temp.FullName
+    }
+    catch { $failure = $_.Exception.Message }
+    Assert-Launch ($failure -like '*timed out*') 'Input and exit must share one timeout.'
 }
 finally {
     if ($temp.Parent.FullName -eq [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetTempPath()) -and
