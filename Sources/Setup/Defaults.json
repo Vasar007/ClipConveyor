@@ -1,0 +1,37 @@
+{
+  "Preset": "PCOnly",
+  "LocalTarget": "PC",
+  "Targets": {
+    "PC": { "Kind": "Windows", "Address": "", "RawAccess": true, "Paths": {}, "Tools": {} },
+    "Service": { "Kind": "Linux", "Address": "", "RawAccess": false, "Paths": {}, "Tools": {} },
+    "Worker": { "Kind": "Linux", "Address": "", "RawAccess": true, "Paths": {}, "Tools": {} },
+    "Storage": { "Kind": "Storage", "Address": "", "RawAccess": false, "Paths": {}, "Tools": {} }
+  },
+  "StageMap": {},
+  "Paths": {
+    "Work": "",
+    "Recorder": "",
+    "Library": "",
+    "Archive": "",
+    "Quarantine": "",
+    "Taste": "",
+    "GoldManifest": ""
+  },
+  "Tools": {
+    "FFmpeg": "ffmpeg",
+    "FFprobe": "ffprobe",
+    "Claude": "claude",
+    "Ssh": "ssh",
+    "Scp": "scp"
+  },
+  "Guard": {
+    "Enabled": true,
+    "Processes": [],
+    "MaxCpuPercent": 0,
+    "MinFreeMemoryMB": 0,
+    "MinFreeDiskGB": 100
+  },
+  "Notification": { "Enabled": true },
+  "Schedule": { "PCMinutes": 120, "ServiceMinutes": 1 },
+  "ToolTimeoutSeconds": 30
+}
