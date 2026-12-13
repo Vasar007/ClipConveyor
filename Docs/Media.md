@@ -77,10 +77,12 @@ Keep `SavedAt` as an ISO timestamp with its original offset or as a
 
 Both writers accept a trusted `-Guard` script block in code. The writer
 calls it without arguments before each cut or encode, including each retry.
+Set `$ErrorActionPreference = 'Stop'` inside the guard to stop on errors.
 Return only Boolean `$true` to allow a write. Any other result or no result
 raises `System.OperationCanceledException`. A thrown guard error propagates.
 After a refusal, the writer skips publication and the `BeforePublish`
-callback. Omit `-Guard` to run without this restriction.
+callback. An explicit `-Guard $null` refuses the write.
+Omit `-Guard` to run without this restriction.
 
 ## Configuration
 

@@ -9,8 +9,10 @@ function Assert-Guard {
 
     $folder = [Directory]::CreateTempSubdirectory('media-guard-')
     $source = Join-Path $folder.FullName 'input.mp4'
-    $neighbor = Join-Path $folder.FullName '.clip-unrelated.partial'
     try {
+        $directory = if ($Writer -eq 'New-ClipShare') { Join-Path $folder.FullName 'Media' } else { $folder.FullName }
+        $null = [Directory]::CreateDirectory($directory)
+        $neighbor = Join-Path $directory '.clip-unrelated.partial'
         [File]::WriteAllText($source, 'source')
         [File]::WriteAllText($neighbor, 'neighbor')
         $output = & pwsh -NoLogo -NoProfile -NonInteractive -Command {
@@ -95,9 +97,10 @@ function Assert-Guard {
         }
     }
     finally {
-        if ($folder.Parent.FullName -eq [Path]::TrimEndingDirectorySeparator([Path]::GetTempPath())) {
-            Remove-Item -LiteralPath $folder.FullName -Recurse -Force
+        if ($folder.Parent.FullName -ne [Path]::TrimEndingDirectorySeparator([Path]::GetTempPath())) {
+            throw 'The guard test folder is outside the temporary directory.'
         }
+        Remove-Item -LiteralPath $folder.FullName -Recurse -Force
     }
 }
 
