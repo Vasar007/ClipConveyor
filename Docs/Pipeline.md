@@ -202,6 +202,9 @@ The duration includes a delay before the first video frame.
 The runner keeps the measured seconds without rounding.
 The PC tests the guard before each recording and encode.
 One notification marks the start of heavy work.
+The media writer tests capacity again before an encode retry.
+During preparation and before the model call, the judge also tests it.
+If the guard asks for a pause there, the next free run resumes the work.
 
 After Post, the PC makes the trim before it adds the share to the queue.
 If stock is full, the PC keeps the file and retries in queue order.

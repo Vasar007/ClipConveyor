@@ -111,6 +111,12 @@ function Invoke-ClipStep {
                 }
             }
         }
+        if ($_.Exception -is [OperationCanceledException] -and $Step -in 'Judge', 'Share', 'Trim' -and
+            $Run.Stop -and $Run.Report.Status -eq 'Paused' -and
+            $Run.Report.Reason -in 'Process', 'Cpu', 'Memory', 'Disk') {
+            $code = 'Paused'
+            return @{ Status = 'Paused' }
+        }
         throw
     }
     finally {

@@ -93,6 +93,10 @@ function New-ClipPlannedOutput {
     $null = Save-ClipRecord -Config $config -Record $Raw
     if (![File]::Exists($stage)) {
         Assert-ClipRecording $Run $Raw
+        $argsForMedia.Guard = {
+            $ErrorActionPreference = 'Stop'
+            Test-ClipCapacity $Run $Raw -Notify
+        }
         $argsForMedia.BeforePublish = {
             param([string] $temporary)
             $ErrorActionPreference = 'Stop'

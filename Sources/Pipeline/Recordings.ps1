@@ -160,6 +160,7 @@ function Invoke-ClipDetection {
     Assert-ClipRecording $Run $Raw
     if (!$today) { $Run.Daily[$Raw.Game]++ }
     $Run.Report.Processed++
+    $previousAttempt = $Raw['JudgeAt']
     $Raw.JudgeAt = [DateTimeOffset]::Now.ToString('o')
     $Raw.Status = 'Judging'
     $null = Save-ClipRecord -Config $config -Record $Raw
@@ -169,7 +170,12 @@ function Invoke-ClipDetection {
             $json = [File]::ReadAllText($options.OfflineResult)
             $answer = ConvertFrom-ClipJudgeResult -Json $json -Config $config -Raw $Raw
         }
-        else { $answer = Invoke-ClipJudge -Config $config -Raw $Raw }
+        else {
+            $answer = Invoke-ClipJudge -Config $config -Raw $Raw -Guard {
+                $ErrorActionPreference = 'Stop'
+                Test-ClipCapacity $Run $Raw -Notify
+            }
+        }
         foreach ($key in 'CostUsd', 'InputTokens', 'OutputTokens') {
             $knownUsage[$key] = $answer[$key]
         }
@@ -205,6 +211,13 @@ function Invoke-ClipDetection {
         $null = Save-ClipRecord -Config $config -Record $Raw
         return $answer
     } $Raw -Metrics $knownUsage
+    if ($result.Status -eq 'Paused') {
+        # This guard runs before the model. A scheduled retry cannot duplicate a paid call.
+        $Raw.Status = 'Imported'
+        $Raw.JudgeAt = $previousAttempt
+        $null = Save-ClipRecord -Config $config -Record $Raw
+        return
+    }
     if ($result.OverTokenBudget) { $Run.Report.OverTokenBudget++ }
     if ($result.Status -eq 'OverBudget') {
         $Run.Stop = $true

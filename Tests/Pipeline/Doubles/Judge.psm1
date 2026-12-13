@@ -6,8 +6,22 @@ function Initialize-ClipTaste {
 }
 
 function Invoke-ClipJudge {
-    param($Config, $Raw)
+    param($Config, $Raw, [scriptblock] $Guard)
 
+    $run = $Config.Test
+    $run.Calls.Add('Prepared')
+    if ($Guard) {
+        $allowed = & $Guard
+        if ($allowed -isnot [bool] -or !$allowed) {
+            if ($run.Crash -eq 'Other') { throw 'A separate tool failed.' }
+            throw [OperationCanceledException]::new('The model must wait.')
+        }
+    }
+    if ($run.Crash -eq 'Canceled') {
+        $fault = [OperationCanceledException]::new('Unexpected cancellation')
+        $fault.Data['CostUsd'] = 0.13
+        throw $fault
+    }
     $Config.Test.Calls.Add('Judge')
     if ($Config.Test.Crash -eq 'Charged') {
         $errorDetail = [InvalidOperationException]::new('Private response text')

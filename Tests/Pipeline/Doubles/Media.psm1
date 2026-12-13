@@ -22,8 +22,19 @@ function Get-ClipOutputPath {
 }
 
 function Write-TestOutput {
-    param($Config, $Candidate, $OutputPath, $Kind, $BeforePublish)
+    param($Config, $Candidate, $OutputPath, $Kind, $BeforePublish, [scriptblock] $Guard)
 
+    $Config.Test.Calls.Add("$Kind start")
+    $attempts = if ($Config.Test.Retry -eq $Kind) { 2 } else { 1 }
+    for ($index = 1; $index -le $attempts; $index++) {
+        if ($index -gt 1) { $Config.Test.Calls.Add("$Kind retry") }
+        if ($Guard) {
+            $allowed = & $Guard
+            if ($allowed -isnot [bool] -or !$allowed) {
+                throw [OperationCanceledException]::new('The writer must wait.')
+            }
+        }
+    }
     $Config.Test.Calls.Add($Kind)
     $duration = $Candidate.End - $Candidate.Start
     $temporary = [IO.Path]::ChangeExtension($OutputPath, '.partial')
@@ -36,21 +47,21 @@ function Write-TestOutput {
 
 function New-ClipShare {
     [CmdletBinding(SupportsShouldProcess)]
-    param($Config, $Raw, $Candidate, $OutputPath, $BeforePublish)
+    param($Config, $Raw, $Candidate, $OutputPath, $BeforePublish, $Guard)
 
     if ($PSCmdlet.ShouldProcess('Fixture', 'Write a share')) {
         if (![IO.File]::Exists($Raw.Path)) { throw 'The share needs the recording.' }
-        Write-TestOutput $Config $Candidate $OutputPath Share $BeforePublish
+        Write-TestOutput $Config $Candidate $OutputPath Share $BeforePublish $Guard
     }
 }
 
 function New-ClipTrim {
     [CmdletBinding(SupportsShouldProcess)]
-    param($Config, $Raw, $Candidate, $OutputPath, $BeforePublish)
+    param($Config, $Raw, $Candidate, $OutputPath, $BeforePublish, $Guard)
 
     if ($PSCmdlet.ShouldProcess('Fixture', 'Write a trim')) {
         if (![IO.File]::Exists($Raw.Path)) { throw 'The trim needs the recording.' }
-        Write-TestOutput $Config $Candidate $OutputPath Trim $BeforePublish
+        Write-TestOutput $Config $Candidate $OutputPath Trim $BeforePublish $Guard
     }
 }
 
