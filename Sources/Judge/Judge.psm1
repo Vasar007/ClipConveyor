@@ -383,11 +383,22 @@ function Invoke-JudgeProcess {
     }
 }
 
+function Assert-JudgeGuard {
+    param ([scriptblock] $Guard)
+
+    if ($null -eq $Guard) { return }
+    $decision = @(& $Guard)
+    if ($decision.Count -ne 1 -or $decision[0] -isnot [bool] -or !$decision[0]) {
+        throw [OperationCanceledException]::new('Judge work is paused.')
+    }
+}
+
 function Invoke-JudgeFFmpeg {
     param([hashtable]$Run, [string[]]$Arguments)
 
     $options = @('-nostdin', '-n', '-v', 'error', '-xerror', '-filter_threads', $Run.Threads,
         '-threads', $Run.Threads, '-protocol_whitelist', 'file')
+    Assert-JudgeGuard $Run.Guard
     $result = Invoke-JudgeProcess -Executable $Run.Tools.FFmpeg -Arguments ($options + $Arguments) `
         -Directory $Run.Directory -TimeoutSeconds $Run.Timeout -Role FFmpeg
     if ($result.ExitCode -ne 0) { throw 'FFmpeg failed to prepare the recording.' }
@@ -501,11 +512,12 @@ function Get-JudgeVideoEnd {
 }
 
 function Invoke-JudgeEvidencePreparation {
-    param([System.Collections.IDictionary]$Raw, [System.Collections.IDictionary]$Config, [string]$Directory)
+    param([IDictionary]$Raw, [IDictionary]$Config, [string]$Directory, [scriptblock]$Guard)
 
     $e = $Config.Judge.Evidence
     $run = @{
         Directory = $Directory; Tools = $Config.Setup.Tools
+        Guard = $Guard
         Threads = $e.Threads; Timeout = $Config.Judge.ToolTimeoutSeconds; Evidence = $e
     }
     $probe = Invoke-JudgeProcess -Executable $run.Tools.FFprobe -Directory $Directory -TimeoutSeconds $run.Timeout `
@@ -752,7 +764,10 @@ function Read-JudgeResponse {
 }
 
 function Invoke-JudgeRequest {
-    param ([IDictionary] $Raw, [IDictionary] $Config, [string] $Directory, [string] $Message, [IDictionary] $Allowance)
+    param (
+        [IDictionary] $Raw, [IDictionary] $Config, [string] $Directory,
+        [string] $Message, [IDictionary] $Allowance, [scriptblock] $Guard
+    )
 
     $judge = $Config.Judge
     $arguments = Get-JudgeArgumentList $judge $Allowance.Limit
@@ -767,6 +782,7 @@ function Invoke-JudgeRequest {
         Turns = 0
     }
 
+    Assert-JudgeGuard $Guard
     # A crash or an unreadable reply must not free the same money for another call.
     Write-JudgeCharge $path $record
     $launch = @{
@@ -836,10 +852,14 @@ function Invoke-ClipJudge {
     [CmdletBinding(SupportsShouldProcess)]
     param (
         [Parameter(Mandatory)] [IDictionary] $Raw,
-        [Parameter(Mandatory)] [IDictionary] $Config
+        [Parameter(Mandatory)] [IDictionary] $Config,
+        [scriptblock] $Guard
     )
 
     $ErrorActionPreference = 'Stop'
+    if ($PSBoundParameters.ContainsKey('Guard') -and $null -eq $Guard) {
+        throw [OperationCanceledException]::new('Judge work is paused.')
+    }
     Assert-JudgeInput $Raw $Config.Judge
     Assert-JudgeConfiguration $Config.Judge
     Assert-JudgeLocalPath $Raw.Path
@@ -870,7 +890,7 @@ function Invoke-ClipJudge {
         $name = 'run-' + [guid]::NewGuid().ToString('N')
         $run = New-Item -Path ([Path]::Combine($root, $name)) -ItemType Directory -ErrorAction Stop
         $marker = New-Item -Path "$($run.FullName).pending" -ItemType File -Value $name -ErrorAction Stop
-        $evidence = Invoke-JudgeEvidencePreparation -Raw $Raw -Config $Config -Directory $run.FullName
+        $evidence = Invoke-JudgeEvidencePreparation -Raw $Raw -Config $Config -Directory $run.FullName -Guard $Guard
         $bounds = @{
             Id = $Raw.Id
             Game = $Raw.Game
@@ -881,7 +901,7 @@ function Invoke-ClipJudge {
         # Preparation can cross midnight. Charge the day when the request starts.
         $allowance = Get-JudgeAllowance $root $Config.Judge
         if ($allowance.Limit -le 0) { return Get-JudgeResult 'OverBudget' }
-        return Invoke-JudgeRequest $bounds $Config $empty.FullName $message $allowance
+        return Invoke-JudgeRequest $bounds $Config $empty.FullName $message $allowance -Guard $Guard
     }
     finally {
         try {
