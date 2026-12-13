@@ -1,0 +1,21 @@
+{
+  "Codec": "h264",
+  "Encoder": "Software",
+  "MaxBytes": 48000000,
+  "VideoBitrate": 5000000,
+  "AudioBitrate": 128000,
+  "EncodeAttempts": 3,
+  "Threads": 2,
+  "TimeoutSeconds": 1800,
+  "DurationTolerance": 0.12,
+  "TrimEndTolerance": 0.25,
+  "KeyframeTolerance": 0.5,
+  "AspectLimit": 1.7777777777777777,
+  "WideFrame": {
+    "Action": "Scale",
+    "Width": 2560
+  },
+  "GameRules": {},
+  "ShareName": "Converted_{time}.mp4",
+  "TrimName": "Trimmed {name}.mp4"
+}
