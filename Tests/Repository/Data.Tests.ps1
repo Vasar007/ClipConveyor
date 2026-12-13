@@ -43,12 +43,12 @@ try {
         "clip.$($extension.ToUpperInvariant())"
     }
     $video = 'fixture-42 clip.Mp4'
-    $audio = 'fixture-42.uL'
+    $mediaFiles = $video, 'fixture-42.uL', 'fixture-42.wAv'
     $privateFiles = @(
         'fixture-42.local.json', '.samples/fixture-42.txt', 'fixture-42.sqlite-wal'
         '.env', 'fixture-42.pem', 'work/fixture-42.txt', 'fixture-42.log'
     )
-    $paths += $video, $audio
+    $paths += $mediaFiles
     $paths += $privateFiles
     $allowed = @(
         'Examples/ClipConveyor.example.json', 'Sources/Media/Defaults.json', '.claude/skills/clip-judge/SKILL.md'
@@ -63,7 +63,7 @@ try {
     $commit = { git -C $repo commit --quiet -m 'Save the sample' }
     $history = { pwsh -NoLogo -NoProfile -WorkingDirectory $repo -File "$repo/Tools/Test-RepositoryData.ps1" -History }
     $null = New-Item -ItemType Directory -Path "$repo/.samples", "$repo/work", "$repo/Sources/Recordings"
-    foreach ($path in $video, $audio) {
+    foreach ($path in $mediaFiles) {
         [IO.File]::WriteAllText("$repo/$path", 'sample')
         git -C $repo add -f -- $path
         Assert-Rejection media $commit
@@ -111,9 +111,16 @@ try {
     git -C $repo add -- $text
     Assert-Rejection binary $commit
 
-    [IO.File]::WriteAllText($text, "version https://git-lfs.github.com/spec/v1`noid sha256:$('a' * 64)`nsize 12`n")
-    git -C $repo add -- $text
-    Assert-Rejection LFS $commit
+    $headers = @(
+        'version https://git-lfs.github.com/spec/v1'
+        "`nversion https://git-lfs.github.com/spec/v1"
+        'version http://git-media.io/v/2'
+    )
+    foreach ($header in $headers) {
+        [IO.File]::WriteAllText($text, "$header`noid sha256:$('a' * 64)`nsize 12`n")
+        git -C $repo add -- $text
+        Assert-Rejection LFS $commit
+    }
 
     [IO.File]::WriteAllText($text, 'c' * (2 * $limit))
     git -C $repo add -- $text

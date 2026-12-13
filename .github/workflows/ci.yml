@@ -62,8 +62,10 @@ jobs:
           echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check
           tar -xzf gitleaks.tar.gz gitleaks
           cd "$GITHUB_WORKSPACE"
-          "$RUNNER_TEMP/gitleaks" git --config .gitleaks.toml --redact --no-banner --ignore-gitleaks-allow \
-            --gitleaks-ignore-path "$(git rev-parse --absolute-git-dir)" --log-opts="--full-history -m --root HEAD"
+          options=(--config .gitleaks.toml --redact --no-banner --ignore-gitleaks-allow
+                   --gitleaks-ignore-path "$(git rev-parse --absolute-git-dir)")
+          "$RUNNER_TEMP/gitleaks" git "${options[@]}" --log-opts="--full-history -m --root HEAD"
+          git log --format=%B HEAD | "$RUNNER_TEMP/gitleaks" stdin "${options[@]}"
 
       - name: Scan every Git tree for media and local data
         if: "!cancelled() && steps.checkout.outcome == 'success'"

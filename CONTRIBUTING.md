@@ -34,8 +34,13 @@ The [data policy](Tools/RepositoryData.psd1) lists the media extensions
 and sets the limit to 1 MiB per file. The scan rejects known local data
 paths, submodules, Git LFS pointers, invalid UTF-8 and zero bytes.
 Some formats can look like text. Inspect the files before you commit.
-If the scan reports an object ID, find it locally with `git ls-files --stage`.
+For a staged object, look up its ID with `git ls-files --stage`.
+For an object in history, replace `ID` in the next command with its ID.
 Keep the output private because it contains file names.
+
+```powershell
+git log -m --format=%h --name-only --find-object=ID HEAD
+```
 
 The [pre-commit hook](.githooks/pre-commit) runs the index scan.
 Git can import commits without the hook. A later deletion leaves the file
@@ -51,15 +56,21 @@ git config --local core.hooksPath .githooks
 
 ## Scan for secrets
 
-Before a push, run the CI command from the root of a full clone.
+Before a push, run both CI scans from the root of a full clone.
 Use [Gitleaks 8.30.1](https://github.com/gitleaks/gitleaks/releases/tag/v8.30.1).
 The [project rules](.gitleaks.toml) add bot tokens to the default scan.
+The first scan reads file changes. The second reads commit messages.
 
 ```powershell
-gitleaks git --config .gitleaks.toml --redact --no-banner --ignore-gitleaks-allow --gitleaks-ignore-path "$(git rev-parse --absolute-git-dir)" --log-opts="--full-history -m --root HEAD"
+$options = @(
+  '--config', '.gitleaks.toml', '--redact', '--no-banner', '--ignore-gitleaks-allow'
+  '--gitleaks-ignore-path', (git rev-parse --absolute-git-dir)
+)
+gitleaks git @options --log-opts="--full-history -m --root HEAD" &&
+  git log --format=%B HEAD | gitleaks stdin @options
 ```
 
-If the command fails, stop the push. Review the [security policy](SECURITY.md).
+If either scan fails, stop the push. Review the [security policy](SECURITY.md).
 
 ## Open a pull request
 

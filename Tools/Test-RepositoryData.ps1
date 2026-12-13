@@ -75,7 +75,7 @@ function Test-BlobContent {
     if ($text.Contains("`0")) {
         Exit-DataScan "Object $ObjectId contains binary data. Commit only UTF-8 text."
     }
-    if ($text -match '^version https://(git-lfs|hawser)\.github\.com/spec/v1(\r?\n|\z)') {
+    if ($text.TrimStart() -match '^version (https://(git-lfs|hawser)\.github\.com/spec/v1|http://git-media\.io/v/2)(\r?\n|\z)') {
         Exit-DataScan "Object $ObjectId is an LFS pointer. Keep media outside Git."
     }
 }
