@@ -153,10 +153,18 @@ try {
         Assert-RecordingError -Action $run -Pattern 'Final state failed'
         $eventLog = Join-Path $paths.Work 'Recordings/moves.jsonl'
         $logText = [IO.File]::ReadAllText($eventLog)
+        $intent = (Get-ClipRecord -Config $config -Id $extra.Id).RecycleIntent
+        [IO.File]::WriteAllText($eventLog, '{"Operation":"' + $intent + '","Id":')
+        $cut = Invoke-ClipCleanup -Config $config -Id $extra.Id -Interactive
+        Assert-Recording ($cut.Status -eq 'Unverified') 'A cut log line cannot prove a recycle.'
         [IO.File]::WriteAllText($eventLog, $logText.Replace($extra.Id, $gold.Id))
         $wrong = Invoke-ClipCleanup -Config $config -Id $extra.Id -Interactive
         Assert-Recording ($wrong.Status -eq 'Unverified') 'A receipt for another recording allowed completion.'
         [IO.File]::WriteAllText($eventLog, $logText)
+        [IO.File]::Copy($aged.Path + '.held', $aged.Path)
+        $present = Invoke-ClipCleanup -Config $config -Id $extra.Id -Interactive
+        Assert-Recording ($present.Status -eq 'Unverified' -and [IO.File]::Exists($aged.Path)) 'A receipt ignored a restored file.'
+        [IO.File]::Delete($aged.Path)
         $done = Invoke-ClipCleanup -Config $config -Id $extra.Id -Interactive
         $again = Invoke-ClipCleanup -Config $config -Id $extra.Id -Interactive
         $events = @(Get-Content -LiteralPath "$($paths.Work)/Recordings/moves.jsonl" |

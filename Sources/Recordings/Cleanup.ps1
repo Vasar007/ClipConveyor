@@ -32,9 +32,14 @@ function Get-RecordingAction {
     if ($Record.Location -eq 'Archive') { return 'None' }
     if ($Record.RawDecision -eq 'Archive') { return 'Archive' }
     if (!$rules.RetentionEnabled -or !$Record.CandidatesAt -or !$Record.Candidates.Count -or
-        $Record.Candidates.Decision -contains 'Post' -or
-        !(Test-RecordingAge $Record.CandidatesAt $rules.RetentionDays)) {
+        $Record.Candidates.Decision -contains 'Post') {
         return 'None'
+    }
+    if (!(Test-RecordingAge $Record.CandidatesAt $rules.RetentionDays)) {
+        # A new age can delay a move. It cannot undo one that already finished.
+        if (!$Record.Transfer) { return 'None' }
+        Assert-RecordingPath $Record.Path -Root $Config.Setup.Paths.Library
+        if ([IO.File]::Exists($Record.Path)) { return 'None' }
     }
     if ($Record.Transfer.Action -eq 'Archive' -or (!$Record.Transfer -and $Config.Setup.Paths.Archive)) { return 'Archive' }
     if ($rules.RemovalEnabled) { return 'Quarantine' }

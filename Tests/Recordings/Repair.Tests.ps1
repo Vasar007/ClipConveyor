@@ -70,6 +70,24 @@ try {
     Assert-Recording ($back.Path -ceq $restored.Path -and $back.Location -eq 'Library' -and $held.Status -eq 'Skipped' -and
         [IO.File]::Exists($restored.Path)) 'A stale choice acted on a restored file.'
 
+    $fromArchive = Add-FixtureRecord $config 'backup'
+    $fromArchive.RawDecision = 'Archive'
+    $null = Save-ClipRecord -Config $config -Record $fromArchive
+    $inArchive = (Invoke-ClipCleanup -Config $config -Id $fromArchive.Id).Record
+    $inArchive.RawDecision = 'Remove'
+    $null = Save-ClipRecord -Config $config -Record $inArchive
+    $remote = (Invoke-ClipCleanup -Config $config -Id $inArchive.Id).Record
+    [IO.File]::Move($remote.Path, $fromArchive.Path)
+    $request = @{ Config = $config; Path = $fromArchive.Path; Game = $fromArchive.Game; SavedAt = $fromArchive.SavedAt }
+    $archive = $paths.Archive
+    $paths.Archive = Join-Path $archive 'offline'
+    Assert-RecordingError { Register-ClipRecording @request } 'archive'
+    $paths.Archive = $archive
+    $returned = Register-ClipRecording @request
+    $safe = Invoke-ClipCleanup -Config $config -Id $returned.Id
+    Assert-Recording ($safe.Status -eq 'Skipped' -and $safe.Record.Location -eq 'Library' -and $safe.Record.RestoreHold -and
+        $safe.Record.Path -ceq $fromArchive.Path -and [IO.File]::Exists($fromArchive.Path)) 'A restore from the archive lost the file or hold.'
+
     $gone = Add-FixtureRecord $config 'gone'
     $gone.RawDecision = 'Archive'
     $null = Save-ClipRecord -Config $config -Record $gone

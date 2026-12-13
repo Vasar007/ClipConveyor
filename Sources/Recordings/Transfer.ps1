@@ -163,7 +163,9 @@ function Test-RecordingEvent {
     if ($Operation -cnotmatch '\A[a-f0-9]{32}\z') { throw 'Invalid operation key.' }
     if (![IO.File]::Exists($Log)) { return $false }
     foreach ($match in Select-String -LiteralPath $Log -SimpleMatch -CaseSensitive -Pattern $Operation) {
-        $entry = ConvertFrom-RecordingJson $match.Line
+        # A stopped append can leave a fragment. It proves no move.
+        try { $entry = ConvertFrom-RecordingJson $match.Line }
+        catch [System.Text.Json.JsonException] { continue }
         if ($entry -is [Collections.IDictionary] -and [object]::Equals($entry.Id, $Record.Id) -and
             [object]::Equals($entry.Operation, $Operation) -and [object]::Equals($entry.Action, $Action) -and
             [object]::Equals($entry.Mode, $Mode)) { return $true }
@@ -184,7 +186,18 @@ function Write-RecordingEvent {
         Mode = $Mode
         Suffix = $Suffix
     }
-    [IO.File]::AppendAllText($log, (ConvertTo-Json $entry -Compress) + [Environment]::NewLine)
+    $line = (ConvertTo-Json $entry -Compress) + [Environment]::NewLine
+    $stream = [IO.File]::Open($log, 'OpenOrCreate', 'ReadWrite', 'Read')
+    try {
+        if ($stream.Length) {
+            $stream.Position = $stream.Length - 1
+            if ($stream.ReadByte() -ne 10) { $line = [Environment]::NewLine + $line }
+        }
+        $bytes = [Text.Encoding]::UTF8.GetBytes($line)
+        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Flush($true)
+    }
+    finally { $stream.Dispose() }
 }
 
 function Initialize-RecordingTransfer {

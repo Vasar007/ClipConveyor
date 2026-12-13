@@ -169,10 +169,17 @@ function Register-ClipRecording {
     $id = Get-ClipFingerprint -Config $Config -Path $Path
     $existing = Get-ClipRecord -Config $Config -Id $id
     if ($existing) {
-        if ($existing.Location -notin 'Library', 'Quarantine', 'Recycled' -or $existing.Transfer -or
+        if ($existing.Location -notin 'Library', 'Quarantine', 'ArchiveQuarantine', 'Recycled' -or $existing.Transfer -or
             [IO.Path]::GetRelativePath($existing.Path, $Path) -eq '.') { return $existing }
         $restore = $existing.Location -ne 'Library'
         $root = if ($restore) { $Config.Setup.Paths.Quarantine } else { $Config.Setup.Paths.Library }
+        if ($existing.Location -eq 'ArchiveQuarantine') {
+            $archive = $Config.Setup.Paths.Archive
+            if (!$archive) { throw 'Set the archive path before registering a restore.' }
+            Assert-RecordingPath $archive
+            if (![IO.Directory]::Exists($archive)) { throw 'The archive is unavailable. Retry the restore later.' }
+            $root = [IO.Path]::Combine($archive, '.quarantine')
+        }
         Assert-RecordingPath $existing.Path -Root $root
         $previous = [IO.FileInfo]::new($existing.Path)
         if ($previous.Exists -and $previous.Length -eq $existing.Size -and

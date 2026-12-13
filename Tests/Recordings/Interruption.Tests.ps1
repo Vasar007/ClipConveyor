@@ -30,6 +30,28 @@ try {
             $saved.Status -eq 'Archived' -and [IO.File]::Exists($saved.Path)) 'A restart lost or duplicated a move event.'
     }
 
+    $config.Recordings.Allow = @('Arena')
+    $config.Recordings.StabilitySeconds = 0
+    $unfinished = foreach ($n in 1, 2) {
+        $source = Write-FixtureFile "$($paths.Recorder)/Arena/Arena 2041.02.01 - 15.00.00.0$n.DVR.mp4" "piece$n"
+        $key = Get-ClipFingerprint -Config $config -Path $source
+        $ready = Find-ClipRecording -Config $config -File $source
+        Assert-RecordingError {
+            & (Get-Module Recordings) {
+                param($settings, $file)
+                function Write-RecordingEvent { throw 'Before intake log.' }
+                Import-ClipRecording -Config $settings -Recording $file
+            } $config $ready
+        } 'Before intake log'
+        Get-ClipRecord -Config $config -Id $key
+    }
+    $log = Join-Path $paths.Work 'Recordings/moves.jsonl'
+    [IO.File]::AppendAllText($log, '{"Operation":"' + $unfinished[0].Transfer.Token + '","Id":')
+    $batch = @(Repair-ClipIntake -Config $config)
+    $last = @(Get-Content -LiteralPath $log -Tail 2 | ConvertFrom-Json)
+    Assert-Recording ($batch.Count -eq 2 -and $batch.Status -notcontains 'Busy' -and
+        $last.Id -contains $unfinished[0].Id -and $last.Id -contains $unfinished[1].Id) 'A cut log line blocked the next move.'
+
     $record = Add-FixtureRecord $config 'disconnect'
     $record.RawDecision = 'Archive'
     $null = Save-ClipRecord -Config $config -Record $record

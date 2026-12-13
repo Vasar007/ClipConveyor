@@ -134,6 +134,8 @@ reason `Missing`. A changed input gives `Busy` with reason `Changed`.
 Other repairs continue.
 The register stores one JSON file per fingerprint under `Work/Recordings`.
 The move log there is `moves.jsonl`.
+After an interrupted append, the reader ignores an incomplete line.
+The next entry starts on its own line.
 
 For an existing library file, use `Register-ClipRecording` with `-Path`,
 `-Game` and `-SavedAt`. Use an ISO time with a UTC offset.
@@ -187,6 +189,8 @@ If a transfer stops, restore the destination and run intake repair or
 cleanup again. The register keeps the pending operation. A failed
 comparison keeps the source. Cleanup reports `Unavailable` for an empty
 source or when both paths are missing.
+An increase in the retention age can delay a new move. The job still
+records a move that already finished after it validates the destination.
 If a target conflicts with a pending move,
 the job can choose a fresh suffix before it saves a hash. After that
 point, compare both files and preserve the matching copy before retrying.
@@ -196,6 +200,7 @@ If a staged file fails its saved hash, preserve the source and move
 the damaged partial file aside before retrying.
 
 If you restore a quarantined file to the library, register it there.
+For a restore from archive quarantine, connect the archive first.
 The register sets `RestoreHold` to prevent an old decision from moving it
 again. Clear this field only after a new review of the raw decision.
 

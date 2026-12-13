@@ -73,12 +73,33 @@ try {
     Assert-Recording ($closed.Transfer.Action -eq 'Archive' -and
         $closed.Candidates[0].Decision -eq 'Expired' -and $closed.Candidates[1].Decision -eq 'Drop' -and
         [IO.File]::Exists($record.Path)) 'The decision must reach disk before the file moves.'
+    $config.Recordings.RetentionDays = 30
+    $delayed = Invoke-ClipCleanup -Config $config -Id $id -Expire { throw 'Duplicate expiry.' }
+    Assert-Recording ($delayed.Status -eq 'Skipped' -and [IO.File]::Exists($record.Path)) 'A longer age must still hold a file that has not moved.'
+    $config.Recordings.RetentionDays = 1
     $paths.Archive = ''
     $paused = Invoke-ClipCleanup -Config $config -Id $id -Expire { throw 'Duplicate expiry.' }
     Assert-Recording ($paused.Status -eq 'Unavailable' -and [IO.File]::Exists($record.Path)) 'A pending archive changed to quarantine.'
     $paths.Archive = $archive
     $done = Invoke-ClipCleanup -Config $config -Id $id -Expire { throw 'Duplicate expiry.' }
     Assert-Recording ($done.Status -eq 'Archived' -and [IO.File]::Exists($done.Record.Path)) 'Retention did not resume after expiry.'
+
+    $moved = Add-FixtureRecord $config 'moved'
+    $moved.CandidatesAt = $ago
+    $moved.Candidates = @(@{ Id = 'done'; Decision = 'Drop' })
+    $null = Save-ClipRecord -Config $config -Record $moved
+    Assert-RecordingError {
+        & (Get-Module Recordings) {
+            param($settings, $key)
+            function Write-RecordingEvent { throw 'Before archive log.' }
+            Invoke-ClipCleanup -Config $settings -Id $key -Expire { $true }
+        } $config $moved.Id
+    } 'Before archive log'
+    $config.Recordings.RetentionDays = 30
+    $recovered = Invoke-ClipCleanup -Config $config -Id $moved.Id -Expire { throw 'Already authorized.' }
+    Assert-Recording ($recovered.Status -eq 'Archived' -and !$recovered.Record.Transfer -and
+        [IO.File]::ReadAllText($recovered.Record.Path) -ceq 'moved') 'A new age left a completed archive move pending.'
+    $config.Recordings.RetentionDays = 1
 
     $paths.Archive = ''
     $volume = Add-FixtureRecord $config 'volume'
