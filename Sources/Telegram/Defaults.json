@@ -1,0 +1,30 @@
+{
+  "Mode": "Sandbox",
+  "ServiceWork": "",
+  "SshTarget": "",
+  "OwnerId": 0,
+  "ChannelId": 0,
+  "RequestTimeoutSeconds": 90,
+  "StockTimeoutSeconds": 600,
+  "LockTimeoutSeconds": 10,
+  "LongSeconds": 330,
+  "ReminderDays": 3,
+  "TimeZone": "UTC",
+  "Slots": ["00:00", "08:00", "16:00"],
+  "PostsPerDay": 3,
+  "StockClips": 42,
+  "StockBytes": 5000000000,
+  "QueueOrder": "NewFirst",
+  "MaxTags": 5,
+  "TagOrder": ["Full", "Short", "Common", "Game", "Judge", "Comment"],
+  "TagEnabled": {
+    "Full": true,
+    "Short": true,
+    "Common": true,
+    "Game": true,
+    "Judge": true,
+    "Comment": true
+  },
+  "CommonTags": [],
+  "GameTags": {}
+}
