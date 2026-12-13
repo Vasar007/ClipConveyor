@@ -1,0 +1,98 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: Tests (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: Windows
+            runner: windows-2025
+          - platform: Linux
+            runner: ubuntu-24.04
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install FFmpeg and ffprobe on Windows
+        if: runner.os == 'Windows'
+        run: choco install ffmpeg --yes --no-progress
+
+      - name: Install FFmpeg and ffprobe on Linux
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: Run the project tests
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          ffmpeg -version
+          ffprobe -version
+          pwsh -NoProfile -File ./Tools/Test-Project.ps1
+
+  quality:
+    name: Quality
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        id: checkout
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Scan the full Git history for secrets
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o gitleaks.tar.gz https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo '551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  gitleaks.tar.gz' | sha256sum --check
+          tar -xzf gitleaks.tar.gz gitleaks
+          cd "$GITHUB_WORKSPACE"
+          options=(--config .gitleaks.toml --redact --no-banner --ignore-gitleaks-allow
+                   --gitleaks-ignore-path "$(git rev-parse --absolute-git-dir)")
+          "$RUNNER_TEMP/gitleaks" git "${options[@]}" --log-opts="--full-history -m --root HEAD"
+          git log --format=%B HEAD | "$RUNNER_TEMP/gitleaks" stdin "${options[@]}"
+
+      - name: Scan every Git tree for media and local data
+        if: "!cancelled() && steps.checkout.outcome == 'success'"
+        shell: pwsh
+        run: pwsh -NoProfile -File ./Tools/Test-RepositoryData.ps1 -History
+
+      - name: Analyze PowerShell
+        shell: pwsh
+        run: |
+          Install-PSResource PSScriptAnalyzer -Version 1.24.0 -Repository PSGallery -Scope CurrentUser -TrustRepository
+          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0
+          $issues = @(Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1)
+          if ($issues.Count) {
+            $issues | Format-Table -Wrap
+            throw "PSScriptAnalyzer reported $($issues.Count) findings."
+          }
+
+      - name: Lint Markdown
+        run: npx --yes markdownlint-cli@0.49.1 --dot '**/*.md'
+
+      - name: Lint the hook and workflows
+        shell: bash
+        run: |
+          shellcheck .githooks/pre-commit
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o actionlint.tar.gz https://github.com/rhysd/actionlint/releases/download/v1.7.12/actionlint_1.7.12_linux_amd64.tar.gz
+          echo '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8  actionlint.tar.gz' | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint"
