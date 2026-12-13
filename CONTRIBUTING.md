@@ -78,3 +78,11 @@ Describe the change and include the test results. Link the issue with
 `Closes #NN` and replace `NN` with its number.
 GitHub Actions runs `Tests (Windows)`, `Tests (Linux)` and `Quality`.
 The quality job runs PSScriptAnalyzer, Gitleaks and Markdown checks.
+
+The [analysis script](Tools/Test-PowerShell.ps1) uses the `RUNNER_TEMP` folder
+that GitHub Actions provides for the job. It downloads PSScriptAnalyzer
+from its GitHub release and compares the SHA-256 hash before extraction.
+To update the analyzer, compare the release package with the same version
+from [PowerShell Gallery](https://www.powershellgallery.com/packages/PSScriptAnalyzer).
+If the hashes match, update the version and hash in both the script and
+the [analyzer tests](Tests/Repository/Analyzer.Tests.ps1).

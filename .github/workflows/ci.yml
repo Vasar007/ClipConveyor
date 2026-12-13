@@ -74,14 +74,7 @@ jobs:
 
       - name: Analyze PowerShell
         shell: pwsh
-        run: |
-          Install-PSResource PSScriptAnalyzer -Version 1.24.0 -Repository PSGallery -Scope CurrentUser -TrustRepository
-          Import-Module PSScriptAnalyzer -RequiredVersion 1.24.0
-          $issues = @(Invoke-ScriptAnalyzer -Path . -Recurse -Settings ./PSScriptAnalyzerSettings.psd1)
-          if ($issues.Count) {
-            $issues | Format-Table -Wrap
-            throw "PSScriptAnalyzer reported $($issues.Count) findings."
-          }
+        run: pwsh -NoProfile -File ./Tools/Test-PowerShell.ps1
 
       - name: Lint Markdown
         run: npx --yes markdownlint-cli@0.49.1 --dot '**/*.md'
