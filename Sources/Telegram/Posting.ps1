@@ -41,13 +41,17 @@ function Send-TgPost {
     }
 
     $editing = $false
+    $pendingEdits = @{}
+    foreach ($tap in $state.Deferred) {
+        if ($tap.Action -ceq 'Caption') { $pendingEdits[$tap.Key] = $true }
+    }
     foreach ($item in Get-TgQueue $Service) {
         $post = $state.Messages[$item.Publication]
         if ($post.Status -ne 'Ready') { continue }
         $raw = Get-TgRaw $Service $item.RawId
         $clip = Get-TgCandidate $raw $item.Id
         if ($clip.Decision -cne 'Post' -or !$clip.FileId) { throw 'The queue lacks approval.' }
-        if ($clip.CaptionKey) { $editing = $true; continue }
+        if ($clip.CaptionKey -or $pendingEdits[$item.Key]) { $editing = $true; continue }
         $post.Slot = $slot
         $post.Day = $day
         $caption = Format-ClipCaption $Service.Config $clip

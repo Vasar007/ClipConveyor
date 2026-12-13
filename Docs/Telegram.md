@@ -80,13 +80,14 @@ The owner connects the bot before the first live trial.
    Find-ClipTelegramChat -Config $config
    ```
 
-5. Choose the IDs yourself. Record the positive `Owner` ID in
+5. If either ID is missing or ambiguous, stop. Do not send a live
+   message by hand or start a schedule. Choose both IDs yourself.
+   Record the positive `Owner` ID in
    `Telegram.OwnerId` and the negative `Channel` ID in `Telegram.ChannelId`.
    Use the same JSON numbers and the same bot on both hosts.
-   If a result is unclear, leave the schedule off.
 6. In `PCOnly`, the PC runs the service locally. In `Split`, use the
    [SSH receiver](#ssh-receiver). Set `Live` on both hosts.
-   Run the service regularly. A one-minute interval is suitable.
+   Keep both schedules off during the first trial.
 
 Discovery makes one [getUpdates](https://core.telegram.org/bots/api#getupdates)
 request with no offset. It lists at most one page of 100 pending updates.
@@ -126,12 +127,36 @@ The service needs a work folder and bot access. It needs no media tools.
 
 ### First live trial
 
-Use one generated recording. The owner must first accept the real post.
-Run the PC, tap Take and run the PC again. Reply with a tag and tap Post.
-Run the service, then the PC. Leave the PC off for a posting slot.
-Make sure that the channel gets one clip with the tag and caption.
-Run the service again in that slot. It must send no second post.
+Use one generated recording and a future posting slot.
+The owner must first agree to the real post. Use the
+[pipeline commands](Pipeline.md) with the private file for each host.
+Before scheduling, run the roles by hand after every tap or reply.
+
+| Layout | After each tap or reply | At the posting slot |
+| --- | --- | --- |
+| `Split` | Run Service first, then PC. | Run Service. |
+| `PCOnly` | Run PC. It also reads the updates. | Run PC. |
+
+1. Start the PC role. For a new folder, tap Take and run the roles
+   in the order above. Repeat after any Process tap.
+2. Reply to the review video with `#trial`. Run the roles again.
+3. Tap Post. Run the roles again so the PC can trim and queue the clip.
+4. On the PC, reload both modules and the updated configuration.
+   Make sure that the expected clip appears in the queue.
+
+   ```powershell
+   $config = Get-ClipConfiguration -ConfigPath $privateFile
+   (Sync-ClipTelegram -Config $config).Queue
+   ```
+
+5. Only in `Split`, after the queue contains the clip, turn off the PC.
+   In `PCOnly`, keep it on. At the slot, run the role in the last column.
+6. Make sure that one clip appears with the tag and caption.
+   Repeat the same role in that slot. Expect no second post.
+
 Include a silent MP4 in a live trial. Inspect the video receipt before use.
+After a successful trial, schedule regular polling. A one-minute
+interval is suitable for the service.
 
 ## Review a recording
 

@@ -33,6 +33,11 @@ function Find-ClipTelegramChat {
     finally { $lock.Dispose() }
 }
 
+function Test-TgRemovalEnabled {
+    param([IDictionary] $Config)
+    return $Config.Recordings.RemovalEnabled -is [bool] -and $Config.Recordings.RemovalEnabled
+}
+
 function Get-TgAction {
     param([string] $Kind, [IDictionary] $Config)
     switch ($Kind) {
@@ -41,7 +46,7 @@ function Get-TgAction {
         Batch { 'ProcessAll' }
         Review { 'Post'; 'Drop'; 'Caption' }
         Raw {
-            if ($Config.Recordings.RemovalEnabled -is [bool] -and $Config.Recordings.RemovalEnabled) { 'Remove' }
+            if (Test-TgRemovalEnabled $Config) { 'Remove' }
             'Archive'; 'Keep'
         }
     }

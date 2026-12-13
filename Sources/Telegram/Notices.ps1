@@ -65,29 +65,30 @@ function Send-TgBatch {
 function Send-TgReminder {
     param([IDictionary] $Service)
     $count = 0
-    $active = @{}
+    $notice = $null
     $due = foreach ($raw in $Service.State.Raws.Values) {
         foreach ($clip in $raw.Candidates) {
             if ($clip.Decision -ne 'Pending' -or !$clip.SentAt) { continue }
             $count++
-            if ($clip.Reminder) { $active[$clip.Reminder] = $true }
+            if ($clip.Reminder) {
+                $prior = $Service.State.Messages[$clip.Reminder]
+                if ($prior.Status -ne 'Ready') { continue }
+                if (!$notice -or $prior.RetryAt -gt $notice.RetryAt) { $notice = $prior }
+                $clip
+                continue
+            }
             $age = ($Service.Now - [DateTimeOffset]$clip.SentAt).TotalDays
-            if (!$clip.Reminder -and $age -ge $Service.Options.ReminderDays) { $clip }
+            if ($age -ge $Service.Options.ReminderDays) { $clip }
         }
     }
-    if ($due) {
+    if (!$due) { return }
+    if (!$notice) {
         $subject = Get-TgKey (($due.Key | Sort-Object) -join '/')
-        $card = Get-TgMessage $Service Reminder $subject
-        foreach ($clip in $due) { $clip.Reminder = $card.Key }
-        $active[$card.Key] = $true
-        Save-TgState $Service
+        $notice = Get-TgMessage $Service Reminder $subject
     }
-    foreach ($key in $active.Keys) {
-        $card = $Service.State.Messages[$key]
-        if ($card.Status -eq 'Ready') {
-            Send-TgMessage $Service $card "Clips waiting for a decision: $count."
-        }
-    }
+    foreach ($clip in $due) { $clip.Reminder = $notice.Key }
+    Save-TgState $Service
+    Send-TgMessage $Service $notice "Clips waiting for a decision: $count."
 }
 
 function Send-TgReport {

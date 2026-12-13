@@ -48,12 +48,24 @@ try {
     if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
         throw 'A receipt authorized a different candidate set.'
     }
+    $changed.Candidates[0].Id = $open.Candidates[0].Id + [char]0
+    if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
+        throw 'A malformed ID reused a receipt.'
+    }
     $changed.Candidates[0] = @{ Id = $open.Candidates[0].Id; Decision = 'Pending' }
+    $changed.RawDecision = @()
+    if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
+        throw 'A malformed recording decision reused a receipt.'
+    }
     $changed.RawDecision = 'Keep'
     if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
         throw 'A receipt overrode a local recording choice.'
     }
     $changed.RawDecision = $null
+    $changed.Candidates[0].Decision = 'Pending' + [char]0
+    if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
+        throw 'A malformed decision reused a receipt.'
+    }
     $changed.Candidates[0].Decision = 'Post'
     if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
         throw 'A receipt overrode a local Post.'

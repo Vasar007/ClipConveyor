@@ -130,8 +130,7 @@ function Invoke-TgTap {
         Raw {
             $raw = Get-TgRaw $Service $Card.RawId
             if ($raw.RawDecision -or $raw.Expired) { return }
-            if ($action -eq 'Remove' -and ($Service.Config.Recordings.RemovalEnabled -isnot [bool] -or
-                !$Service.Config.Recordings.RemovalEnabled)) { return }
+            if ($action -eq 'Remove' -and !(Test-TgRemovalEnabled $Service.Config)) { return }
             $raw.RawDecision = $action
             foreach ($clip in $raw.Candidates) {
                 if ($clip.Decision -eq 'Pending') {
@@ -160,6 +159,8 @@ function Invoke-TgInput {
     if ($Item.Key) {
         $question = $Service.State.Messages[$Item.Key]
         if (!$question -or $Item.Action -cnotin $question.Actions) { return $true }
+        if ($question.Status -eq 'Sent' -and $question.MessageId -ne $Item.MessageId) { return $true }
+        if ($Item.Action -eq 'Remove' -and !(Test-TgRemovalEnabled $Service.Config)) { return $true }
         if ($question.RawId -and $Waiting.Contains($question.RawId)) { return $false }
     }
     $awaiting = $false
@@ -221,7 +222,10 @@ function Close-TgRaw {
     param([IDictionary] $Service, [IDictionary] $Data)
     $raw = Get-TgRaw $Service $Data.RawId
     $conflict = @{ Status = 'Conflict'; Candidates = $raw.Candidates }
-    if ($Data.RawDecision -or $raw.RawDecision -or !$raw.Candidates.Count -or
+    if ($null -ne $Data.RawDecision -and ($Data.RawDecision -isnot [string] -or $Data.RawDecision.Length)) {
+        return $conflict
+    }
+    if ($raw.RawDecision -or !$raw.Candidates.Count -or
         $Data.Candidates -isnot [array] -or $Data.Candidates.Count -ne $raw.Candidates.Count) { return $conflict }
 
     # Drain pending taps on the service under the same lock as the expiry.
@@ -232,12 +236,14 @@ function Close-TgRaw {
         if ($tap.Key -and $Service.State.Messages[$tap.Key].RawId -ceq $raw.Id) { return $conflict }
     }
     foreach ($clip in $raw.Candidates) {
-        $matchesById = @($Data.Candidates | Where-Object { $_.Id -is [string] -and $_.Id -ceq $clip.Id })
+        $matchesById = @($Data.Candidates | Where-Object {
+            $_.Id -is [string] -and [string]::Equals($_.Id, $clip.Id, [StringComparison]::Ordinal)
+        })
         if ($matchesById.Count -ne 1 -or !$clip.MessageId -or $clip.Decision -eq 'Post') { return $conflict }
         $local = $matchesById[0].Decision
         if ($local -isnot [string]) { return $conflict }
-        if ($raw.Expired -and $clip.Decision -eq 'Expired' -and $local -eq 'Pending') { continue }
-        if ($local -cne $clip.Decision) { return $conflict }
+        if ($raw.Expired -and $clip.Decision -eq 'Expired' -and $local.Equals('Pending')) { continue }
+        if (!$local.Equals($clip.Decision)) { return $conflict }
     }
     if ($raw.Expired) { return @{ Status = 'Expired'; Candidates = $raw.Candidates } }
     foreach ($clip in $raw.Candidates) {

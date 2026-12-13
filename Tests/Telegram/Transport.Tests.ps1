@@ -3,6 +3,21 @@ param([string] $Probe, [ValidatePattern('^clip-transport-[a-zA-Z0-9._-]+$')] [st
 . (Join-Path $PSScriptRoot 'Samples.ps1')
 . (Join-Path $source 'Transport/Clients.ps1')
 
+$sizes = @{ Large = 50000000; Empty = 0; Negative = -1; Fraction = 1.5; String = '1'; Trailing = 1MB + 42 }
+if ($Probe -and $sizes.ContainsKey($Probe)) {
+    $header = @{ Operation = 'Stock'; Data = @{ Size = $sizes[$Probe] } } | ConvertTo-Json -Compress
+    $bytes = [Text.Encoding]::UTF8.GetBytes($header + [char]10)
+    $stream = [IO.MemoryStream]::new()
+    try {
+        $stream.Write($bytes, 0, $bytes.Length)
+        if ($Probe -eq 'Trailing') { $stream.SetLength($stream.Length + $sizes.Trailing + 1) }
+        $stream.Position = 0
+        Read-ClipServiceRequest -Stream $stream
+    }
+    finally { $stream.Dispose() }
+    return
+}
+
 Add-Type -TypeDefinition @'
 using System;
 using System.Net;
@@ -114,16 +129,19 @@ if ($Probe) {
     return
 }
 
-foreach ($case in 'Alias', 'Duplicate', 'Network', 'Uncertain', 'Echo', 'ExtraBytes', 'InlineVideo') {
+$cases = @('Alias', 'Duplicate', 'Network', 'Uncertain', 'Echo', 'ExtraBytes', 'InlineVideo') + @($sizes.Keys)
+foreach ($case in $cases) {
     $expected = switch ($case) {
         Alias { 'Invalid SSH target' }
         Duplicate { 'Could not read the JSON object' }
         Network { 'Network' }
         ExtraBytes { 'Unexpected bytes' }
+        Trailing { 'Unexpected bytes' }
+        { $_ -in 'Large','Empty','Negative','Fraction','String' } { 'Invalid video size' }
         InlineVideo { 'Invalid request header' }
         default { 'Protocol' }
     }
-    $errorText = & pwsh -NoLogo -NoProfile -File $PSCommandPath -Probe $case 2>&1
+    $errorText = & pwsh -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -Probe $case 2>&1
     if (!$LASTEXITCODE -or ($errorText -join '') -notmatch $expected -or ($errorText -join '') -match $client.Sample) {
         throw "The $case probe did not fail safely."
     }
@@ -202,7 +220,7 @@ try {
     $client.Telegram.OwnerId = 42
     $client.Telegram.ChannelId = -21
     foreach ($case in 'Preflight','WrongChat') {
-        $errors = & pwsh -NoLogo -NoProfile -File $PSCommandPath -Probe $case -Folder $root.Name 2>&1
+        $errors = & pwsh -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -Probe $case -Folder $root.Name 2>&1
         $exitCode = $LASTEXITCODE
         $pending = (Get-ClipTelegramPending -Config $client -Role PC).Pending
         if (!$exitCode -or ($errors -join '') -match $client.Sample) { throw 'Unsafe delivery failure.' }
@@ -271,9 +289,12 @@ try {
     $null = Invoke-ClipTelegramService -Config $settings
     $request.Operation = 'Queue'
     $request.Data = @{ RawId = $raw.Id; Id = $raw.Candidates[0].Id }
+    $client.Telegram.StockTimeoutSeconds = 0
     if (!(Invoke-ClipSshExchange $client $request).WantsFile) { throw 'The receiver refused the approved clip.' }
     $request.Operation = 'Stock'
     $request.Data.Content = $bytes
+    $client.Telegram.StockTimeoutSeconds = 30
+    $client.Telegram.RequestTimeoutSeconds = 0
     if (!(Invoke-ClipSshExchange $client $request).Stocked) { throw 'The receiver dropped binary input.' }
     $stock = Get-ChildItem -LiteralPath (Join-Path $settings.Telegram.ServiceWork 'Telegram/Sandbox/Service/Stock')
     if ((Get-FileHash -LiteralPath $stock.FullName).Hash -cne

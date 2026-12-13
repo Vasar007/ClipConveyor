@@ -27,7 +27,7 @@ if ($Probe) {
         Invoke-ClipTelegramService @call
         return
     }
-    if ($Probe -in 'WorkLink','StateLink') {
+    if ($Probe -in 'WorkLink','StateLink','LockLink') {
         Get-ClipTelegramPending @call -Role PC
         return
     }
@@ -39,7 +39,8 @@ if ($Probe) {
     if ($Probe -eq 'Duplicate') {
         $key = (Get-ClipTelegramPending @call -Role PC).Pending[0].Key
         $id = (Get-TestMessage $config Folder).MessageId
-        Resolve-ClipTelegramSend @call -Role PC -Key $key -Outcome Sent -MessageId $id
+        $ErrorActionPreference = 'Continue'
+        Resolve-ClipTelegramSend @call -Role PC -Key $key -Outcome Sent -MessageId $id -ErrorAction Ignore
         return
     }
 
@@ -140,7 +141,7 @@ function Assert-LinkGuard {
     $null = [IO.Directory]::CreateDirectory($outside)
     $target = Join-Path $outside 'video.mp4'
     $content = 'external'
-    if ($Case -ne 'StateLink') { [IO.File]::WriteAllText($target, $content) }
+    if ($Case -notin 'StateLink','LockLink') { [IO.File]::WriteAllText($target, $content) }
     $type = if ($IsWindows) { 'Junction' } else { 'SymbolicLink' }
     switch ($Case) {
         ShareLink {
@@ -151,6 +152,14 @@ function Assert-LinkGuard {
         WorkLink {
             $null = New-Item -ItemType $type -Path (Join-Path $work 'Telegram') -Target $outside
             Assert-Refusal $Case 'work folder contains a link'
+        }
+        LockLink {
+            $area = Join-Path $work 'Telegram/Sandbox/PC'
+            [void][IO.Directory]::CreateDirectory($area)
+            [void][IO.File]::CreateSymbolicLink((Join-Path $area 'state.lock'), $target)
+            Assert-Refusal $Case 'lock file is a link'
+            if ([IO.Directory]::GetFileSystemEntries($outside).Count) { throw 'The lock created an outside file.' }
+            return
         }
         StateLink {
             $null = Request-ClipFolder -Config $Config -Folder First
@@ -169,7 +178,7 @@ function Assert-LinkGuard {
 
 $cases = 'Writing','Missing','Upload','Cleanup','ShareLink','WorkLink','MissingTrim','OutsideTrim',
     'RawTrim','Oversize','ChangedBytes','ChangedTimes','Duplicate'
-if ($IsLinux) { $cases += 'StateLink' }
+if ($IsLinux) { $cases += 'StateLink','LockLink' }
 foreach ($case in $cases) {
     $root = [IO.Directory]::CreateTempSubdirectory('clip-integrity-')
     try {

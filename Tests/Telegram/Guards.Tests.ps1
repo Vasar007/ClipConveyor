@@ -1,10 +1,16 @@
 #requires -Version 7.4
-param([string] $Probe, [ValidatePattern('^clip-fault-[a-zA-Z0-9._-]+$')] [string] $Folder)
+param(
+    [ValidateSet('Ignore','SilentlyContinue','Mixed','BadVersion','BadRoute','WrongHost','BadStateScope',
+        'BadStateVersion','InvalidChat','Scope','Busy','Discovery','Long','LostLong','RetryLong',
+        'Lost','Removal','Reminder','Staggered','SilentFolder','SilentLong','SilentPost','SilentExpiry')]
+    [string] $Probe,
+    [ValidatePattern('\Aclip-fault-[a-zA-Z0-9._-]+\z')] [string] $Folder
+)
 . (Join-Path $PSScriptRoot 'Samples.ps1')
 
 function Assert-Fault {
     param([string] $Case, [string] $Expected)
-    $result = & pwsh -NoLogo -NoProfile -File $PSCommandPath -Probe $Case -Folder $root.Name 2>&1
+    $result = & pwsh -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -Probe $Case -Folder $root.Name 2>&1
     if (!$LASTEXITCODE -or ($result -join ' ') -notmatch [regex]::Escape($Expected)) {
         throw "The $Case probe did not fail as expected."
     }
@@ -30,17 +36,48 @@ if ($Probe) {
         Send-ClipReview @call -Raw $raw -Candidate $raw.Candidates[0] -ErrorAction $Probe
         return
     }
+    if ($Probe -eq 'SilentFolder') {
+        $null = Request-ClipFolder @call -Folder 'First'
+        $config.Telegram.OwnerId = 99
+        $ErrorActionPreference = 'Continue'
+        Request-ClipFolder @call -Folder 'Second' -ErrorAction Ignore
+        return
+    }
+    if ($Probe -eq 'SilentLong') {
+        $long.Id = '../invalid'
+        $ErrorActionPreference = 'Continue'
+        Request-ClipProcess @call -Raw $long -CostUsd 1 -ErrorAction SilentlyContinue
+        return
+    }
+    if ($Probe -in 'SilentPost','SilentExpiry') {
+        $raw = Initialize-TestRaw $config sample
+        $clip = $raw.Candidates[0]
+        $null = Send-ClipReview @call -Raw $raw -Candidate $clip
+        if ($Probe -eq 'SilentPost') {
+            Add-TestTap $config (Get-TestMessage $config Review) Post
+            $null = Invoke-ClipTelegramService @call
+            $clip.Decision = 'Post'
+            $clip.TrimPath = Join-Path $config.Setup.Paths.Library 'absent.mp4'
+            $ErrorActionPreference = 'Continue'
+            Add-ClipPost @call -Raw $raw -Candidate $clip -ErrorAction Ignore
+        }
+        else {
+            $config.Telegram.Responder = { throw 'Simulated polling failure.' }
+            $ErrorActionPreference = 'Continue'
+            Close-ClipReview @call -Raw $raw -ErrorAction SilentlyContinue
+        }
+        return
+    }
     if ($Probe -eq 'InvalidChat') {
         $config.Telegram.Responder = { @{ ok = $true; result = @{ message_id = 31; chat = @{ id = @() } } } }
         Request-ClipFolder @call -Folder 'Arena'
         return
     }
-    if ($Probe -eq 'InvalidState') {
+    if ($Probe -in 'BadStateScope','BadStateVersion') {
         $null = Request-ClipFolder @call -Folder 'Arena'
         $path = Join-Path $config.Telegram.ServiceWork 'Telegram/Sandbox/Service/state.json'
         $state = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
-        $state.Scope = @()
-        $state.Version = @()
+        if ($Probe -eq 'BadStateScope') { $state.Scope = @() } else { $state.Version = @() }
         $state | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $path
         Sync-ClipTelegram @call
         return
@@ -113,6 +150,10 @@ if ($Probe) {
 
 $root = [IO.Directory]::CreateTempSubdirectory('clip-fault-')
 try {
+    $null = & pwsh -NoLogo -NoProfile -NonInteractive -File $PSCommandPath -Probe unknown -Folder $root.Name 2>&1
+    if (!$LASTEXITCODE -or (Test-Path -LiteralPath (Join-Path $root 'unknown'))) {
+        throw 'An unknown probe created a fixture.'
+    }
     foreach ($option in 'Ignore','SilentlyContinue') {
         Assert-Fault $option 'configured folder'
         $config = Get-TestConfig (Join-Path $root $option)
@@ -120,10 +161,24 @@ try {
             throw 'The caller bypassed the share path guard.'
         }
     }
+    Assert-Fault SilentFolder 'does not match'
+    Assert-Fault SilentLong 'Invalid clip identifier'
+    Assert-Fault SilentPost 'configured folder'
+    Assert-Fault SilentExpiry 'Simulated polling failure'
+    $folderCase = Get-TestConfig (Join-Path $root 'SilentFolder')
+    $longCase = Get-TestConfig (Join-Path $root 'SilentLong')
+    $postCase = Get-TestConfig (Join-Path $root 'SilentPost')
+    $expiryCase = Get-TestConfig (Join-Path $root 'SilentExpiry')
+    if (@(Get-TestMessage $folderCase Folder).Count -ne 1 -or (Get-TestMessage $longCase Long) -or
+        (Sync-ClipTelegram -Config $postCase).Queue.Count -or
+        (Sync-ClipTelegram -Config $expiryCase).Raws[0].Candidates[0].Decision -ne 'Pending') {
+        throw 'A silent caller bypassed the folder, queue or expiry guard.'
+    }
     foreach ($case in 'Mixed','BadRoute','BadVersion') { Assert-Fault $case 'Invalid service request' }
     Assert-Fault WrongHost 'assigned host'
     Assert-Fault Scope 'does not match'
-    Assert-Fault InvalidState 'does not match'
+    Assert-Fault BadStateScope 'does not match'
+    Assert-Fault BadStateVersion 'does not match'
     Assert-Fault InvalidChat 'expected chat'
     Assert-Fault Busy 'Could not lock Telegram state'
     Assert-Fault Discovery 'live polling host'
@@ -186,6 +241,21 @@ try {
             if (Get-TestMessage $config Reminder) { throw 'The retry counted a closed review.' }
         }
     }
+    $config = Get-TestConfig (Join-Path $root 'Staggered')
+    $call = @{ Config = $config; Now = $start }
+    foreach ($id in 'retry','later') {
+        $raw = Initialize-TestRaw $config $id
+        $null = Send-ClipReview @call -Raw $raw -Candidate $raw.Candidates[0]
+        $call.Now = $call.Now.AddDays(1)
+    }
+    Assert-Fault Staggered 'HTTP 429'
+    $call.Now = $start.AddDays(4)
+    $null = Invoke-ClipTelegramService @call
+    $notices = @(Get-TestMessage $config Reminder)
+    if ($notices.Count -ne 1 -or $notices[0].Text -notmatch '\b2\b') {
+        throw 'Staggered reminders did not combine into one current count.'
+    }
+
     $config = Get-TestConfig (Join-Path $root 'Switch')
     $call.Config = $config
     $raw = Initialize-TestRaw $config switch
@@ -198,6 +268,9 @@ try {
     $null = Invoke-ClipTelegramService @call
     if ((Sync-ClipTelegram @call).Raws[0].RawDecision) { throw 'An old button bypassed the removal switch.' }
     $config.Remove('Recordings')
+    Add-TestTap $config $prompt 'Remove raw'
+    $null = Invoke-ClipTelegramService @call
+    if ((Sync-ClipTelegram @call).Raws[0].RawDecision) { throw 'An absent switch accepted an old Remove tap.' }
     $other = Initialize-TestRaw $config unset
     $other.Candidates = @()
     $null = Request-ClipRawDecision @call -Raw $other

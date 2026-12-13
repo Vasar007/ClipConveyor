@@ -115,7 +115,13 @@ function Open-TgLock {
     $path = [Path]::Combine($Folder, 'state.lock')
     $timer = [Diagnostics.Stopwatch]::StartNew()
     while ($true) {
-        try { return [File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None') }
+        $file = [FileInfo]::new($path)
+        if ($file.LinkTarget -or ($file.Exists -and ($file.Attributes -band [FileAttributes]::ReparsePoint))) {
+            throw 'The Telegram lock file is a link.'
+        }
+        # Never create a target through a broken link. A competing writer can win creation.
+        $mode = if ($file.Exists) { [FileMode]::Open } else { [FileMode]::CreateNew }
+        try { return [File]::Open($path, $mode, 'ReadWrite', 'None') }
         catch [IOException] {
             if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
                 throw 'Could not lock Telegram state. Retry later.'

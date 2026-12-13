@@ -84,35 +84,64 @@ try {
     if (($saved.Comments -join ',') -cne 'First,Second') {
         throw 'A sandbox restart delivered an old reply twice.'
     }
-    $config = Get-TestConfig (Join-Path $root 'Order')
-    $call.Config = $config
-    $pair = Initialize-TestRaw $config pair
-    $pair.Candidates += (Initialize-TestRaw $config pending).Candidates[0]
-    $receipt = Send-ClipReview @call -Raw $pair -Candidate $pair.Candidates[0]
-    $null = Add-ClipTelegramUpdate @call -MessageId $receipt.MessageId -Text '/raw'
-    $null = Invoke-ClipTelegramService @call
-    $prompt = Get-TestMessage $config Raw
-    $config.Telegram.Responder = {
-        param($method, $body)
-        if ($method -eq 'sendVideo') {
-            $data = ($body.reply_markup.inline_keyboard[0] | Where-Object text -EQ Post).callback_data
-            $null = Add-ClipTelegramUpdate @call -MessageId 31 -Data $data
-            Add-TestTap $config $prompt 'Remove raw'
-            $null = Invoke-ClipTelegramService @call
-            return @{ ok = $true; result = @{
-                chat = @{ id = 1L }; message_id = 31L; video = @{ file_id = 'accepted' }
-            } }
+    foreach ($scenario in 'Remove','Keep','Caption') {
+        $config = Get-TestConfig (Join-Path $root $scenario)
+        $call = @{ Config = $config; Now = [DateTimeOffset]'2031-02-01T07:00:00Z' }
+        $pair = Initialize-TestRaw $config pair
+        $pair.Candidates += (Initialize-TestRaw $config pending).Candidates[0]
+        if ($scenario -eq 'Caption') {
+            $null = Submit-TestReview $call $pair
+            $first = Get-TestMessage $config Review
+            $call.Now = $call.Now.AddMinutes(1)
+            $null = Submit-TestReview $call (Initialize-TestRaw $config other)
         }
-    }.GetNewClosure()
-    $null = Send-ClipReview @call -Raw $pair -Candidate $pair.Candidates[1]
-    $before = Sync-ClipTelegram @call
-    if ($before.Raws[0].RawDecision -or $before.Events.Count) { throw 'Remove overtook a waiting Post.' }
-    $null = Invoke-ClipTelegramService @call
-    $after = Sync-ClipTelegram @call
-    if ($after.Raws[0].RawDecision -cne 'Remove' -or
-        ($after.Raws[0].Candidates.Decision -join ',') -cne 'Drop,Post' -or
-        ($after.Events.Kind -join ',') -cne 'Post,Remove') {
-        throw 'Delayed receipts lost the order of the recording decisions.'
+        else {
+            $receipt = Send-ClipReview @call -Raw $pair -Candidate $pair.Candidates[0]
+            $null = Add-ClipTelegramUpdate @call -MessageId $receipt.MessageId -Text '/raw'
+            $null = Invoke-ClipTelegramService @call
+            $prompt = Get-TestMessage $config Raw
+            if ($scenario -eq 'Keep') { $config.Recordings.RemovalEnabled = $false }
+        }
+        $call.Now = [DateTimeOffset]'2031-02-01T08:00:00Z'
+        $config.Telegram.Responder = {
+            param($method, $body)
+            if ($method -eq 'sendVideo' -and $body.chat_id -gt 0) {
+                $data = ($body.reply_markup.inline_keyboard[0] | Where-Object text -EQ Post).callback_data
+                $null = Add-ClipTelegramUpdate @call -MessageId 31 -Data $data
+                if ($scenario -eq 'Caption') { Add-TestTap $config $first Caption }
+                else {
+                    Add-TestTap $config $prompt 'Remove raw'
+                    if ($scenario -eq 'Keep') { Add-TestTap $config $prompt 'Keep raw' }
+                }
+                $null = Invoke-ClipTelegramService @call
+                return @{ ok = $true; result = @{
+                    chat = @{ id = 1L }; message_id = 31L; video = @{ file_id = 'accepted' }
+                } }
+            }
+        }.GetNewClosure()
+        $null = Send-ClipReview @call -Raw $pair -Candidate $pair.Candidates[1]
+        $before = Sync-ClipTelegram @call
+        $config.Recordings.RemovalEnabled = $true
+        $null = Invoke-ClipTelegramService @call
+        if ($scenario -eq 'Caption') {
+            $posts = @(Get-TestMessage $config Post)
+            $edit = Get-TestMessage $config Caption
+            if ($posts.Count -ne 1 -or $posts[0].Text -notmatch 'Round other' -or !$edit) {
+                throw 'A deferred caption edit lost its turn or blocked another clip.'
+            }
+            $null = Add-ClipTelegramUpdate @call -MessageId $edit.MessageId -Text 'New draft'
+            $call.Now = $call.Now.AddHours(8)
+            $null = Invoke-ClipTelegramService @call
+            if (@(Get-TestMessage $config Post)[-1].Text -notmatch 'New draft') { throw 'The post lost the edit.' }
+            continue
+        }
+        if ($before.Raws[0].RawDecision -or $before.Events.Count) { throw 'Remove overtook a waiting Post.' }
+        $after = Sync-ClipTelegram @call
+        if ($after.Raws[0].RawDecision -cne $scenario -or
+            ($after.Raws[0].Candidates.Decision -join ',') -cne 'Drop,Post' -or
+            ($after.Events.Kind -join ',') -cne "Post,$scenario") {
+            throw "Delayed receipts lost the approved order or permission for $scenario."
+        }
     }
     'Early delivery and replay tests passed.'
 }
