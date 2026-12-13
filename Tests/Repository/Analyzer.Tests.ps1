@@ -17,10 +17,22 @@ $probe = {
 
     function Expand-TestPackage($DestinationPath) {
         Set-Content -LiteralPath "$TempFolder/extracted" -Value $Case
-        if ($Case -eq 'Analyzer finding') {
+        if ($Case -eq 'Missing manifest') {
+            # A failed import must stop the scan even when another module is available.
+            $fallback = New-Item -ItemType Directory -Path "$TempFolder/Modules/PSScriptAnalyzer"
+            Set-Content -LiteralPath "$fallback/PSScriptAnalyzer.psm1" -Value 'function Invoke-ScriptAnalyzer {}'
+            $env:PSModulePath += [IO.Path]::PathSeparator + "$TempFolder/Modules"
+        } elseif ($Case -eq 'Analyzer finding') {
             $manifest = "@{ RootModule = 'PSScriptAnalyzer.psm1'; ModuleVersion = '1.24.0' }"
             Set-Content -LiteralPath "$DestinationPath/PSScriptAnalyzer.psd1" -Value $manifest
-            $module = 'function Invoke-ScriptAnalyzer { "Synthetic finding" }'
+            $module = {
+                function Invoke-ScriptAnalyzer($Path, [switch] $Recurse, $Settings) {
+                    if ($Recurse -and (Test-Path -LiteralPath "$Path/Tools/Test-PowerShell.ps1") -and
+                        [IO.Path]::GetRelativePath($Path, $Settings) -eq 'PSScriptAnalyzerSettings.psd1') {
+                        'Synthetic finding'
+                    }
+                }
+            }
             Set-Content -LiteralPath "$DestinationPath/PSScriptAnalyzer.psm1" -Value $module
         }
     }
