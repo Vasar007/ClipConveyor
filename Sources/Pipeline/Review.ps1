@@ -142,7 +142,7 @@ function Test-ClipMoveDecision {
         return $false
     }
     if (!$Raw['Transfer']) { return $true }
-    if (!$Raw.RawDecision -and $Review['Expired'] -ne $true) { return $false }
+    if (!$Raw.RawDecision -and ($Review['Expired'] -isnot [bool] -or !$Review.Expired)) { return $false }
 
     # Recordings cannot merge a snapshot into a pending transfer.
     foreach ($clip in $Raw.Candidates) {

@@ -192,4 +192,57 @@ try {
 }
 finally { Clear-RunFixture $case }
 
+foreach ($action in 'Archive', 'Quarantine') {
+    $case = New-RunFixture
+    try {
+        $null = Add-RunInput $case
+        $null = Invoke-RunFixture $case
+        $test = $case.Config.Test
+        $raw = Read-RunRecord $case
+        $raw.Transfer = @{ Action = $action; Target = (Join-Path $case.Root.FullName 'destination') }
+        if ($action -eq 'Archive') { $raw.RawDecision = 'Archive' }
+        else { $test.Expire = $true }
+        foreach ($candidate in $raw.Candidates) {
+            $candidate.Decision = 'Drop'
+            $candidate.SharePath = $null
+        }
+        Import-Module "$($case.Root.FullName)/test checkout/Sources/Recordings/Recordings.psm1" -Scope Local
+        $remote = @{ Id = $raw.Id; RawDecision = $raw.RawDecision; Candidates = @(Get-TestDrop $raw) }
+        $test.Snapshot.Raws = @($remote)
+        if ($action -eq 'Archive') {
+            foreach ($decision in 'Pending', 'Post') {
+                $raw.Candidates[0].Decision = $remote.Candidates[0].Decision = $decision
+                $remote.Candidates[0].Actor = 'Job'
+                $null = Save-ClipRecord -Config $case.Config -Record $raw
+                $denied = Invoke-RunFixture $case
+                if ($denied.Reason -ne 'DecisionUnavailable' -or $test.Calls.Contains('Move')) {
+                    throw "A $decision without owner approval cannot authorize a saved archive move."
+                }
+            }
+            $raw.Candidates[0].Decision = $remote.Candidates[0].Decision = 'Drop'
+            $remote.Candidates[0].Actor = 'Owner'
+            $null = Save-ClipRecord -Config $case.Config -Record $raw
+        }
+        else {
+            $null = Save-ClipRecord -Config $case.Config -Record $raw
+            foreach ($proof in $null, $false, 1, 'true') {
+                if ($null -ne $proof) { $remote.Expired = $proof }
+                $denied = Invoke-RunFixture $case
+                if ($denied.Reason -ne 'DecisionUnavailable' -or $test.Calls.Contains('Move') -or
+                    ![IO.File]::Exists($raw.Path)) {
+                    throw 'A saved retention move needs a Boolean expiry receipt from the service.'
+                }
+            }
+            $remote.Expired = $true
+        }
+        $resumed = Invoke-RunFixture $case
+        $expected = if ($action -eq 'Archive') { 'Archived' } else { 'Quarantined' }
+        if ($resumed.Status -ne 'Complete' -or $resumed.Pending -or @($test.Calls -eq 'Move').Count -ne 1 -or
+            $test.Calls.Contains('Expire') -or (Read-RunRecord $case).Status -ne $expected) {
+            throw "Matching decisions must allow one saved $action transfer."
+        }
+    }
+    finally { Clear-RunFixture $case }
+}
+
 Write-Output 'Authority tests passed.'

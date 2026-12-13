@@ -10,12 +10,7 @@ function Test-ClipScope {
     if ($Run.Scope['File']) {
         return [string]::Equals($source, [Path]::GetFullPath($Run.Scope.File), $comparison)
     }
-    $folder = $Run.Scope.Folder
-    if (![Path]::IsPathFullyQualified($folder)) {
-        $folder = Join-Path $Run.Config.Setup.Paths.Recorder $folder
-    }
-    $expected = [Path]::TrimEndingDirectorySeparator([Path]::GetFullPath($folder))
-    return [string]::Equals([Path]::GetDirectoryName($source), $expected, $comparison)
+    return [string]::Equals([Path]::GetDirectoryName($source), $Run.Scope.Folder, $comparison)
 }
 
 function Merge-ClipFolderMap {
@@ -161,6 +156,7 @@ function Invoke-ClipDetection {
     if (!$today) { $Run.Daily[$Raw.Game]++ }
     $Run.Report.Processed++
     $previousAttempt = $Raw['JudgeAt']
+    $previousStatus = $Raw.Status
     $Raw.JudgeAt = [DateTimeOffset]::Now.ToString('o')
     $Raw.Status = 'Judging'
     $null = Save-ClipRecord -Config $config -Record $Raw
@@ -173,7 +169,22 @@ function Invoke-ClipDetection {
         else {
             $answer = Invoke-ClipJudge -Config $config -Raw $Raw -Guard {
                 $ErrorActionPreference = 'Stop'
-                Test-ClipCapacity $Run $Raw -Notify
+                $allowed = $false
+                try {
+                    $allowed = Test-ClipCapacity $Run $Raw -Notify
+                    return $allowed
+                }
+                finally {
+                    # Every judge guard runs before the model. Preserve any earlier budget or retry hold.
+                    if (!$allowed) {
+                        $Run.Report.Processed--
+                        if (!$today) { $Run.Daily[$Raw.Game]-- }
+                        foreach ($key in 'CostUsd', 'InputTokens', 'OutputTokens') { $knownUsage[$key] = 0 }
+                        $Raw.Status = $previousStatus
+                        $Raw.JudgeAt = $previousAttempt
+                        $null = Save-ClipRecord -Config $config -Record $Raw
+                    }
+                }
             }
         }
         foreach ($key in 'CostUsd', 'InputTokens', 'OutputTokens') {
@@ -211,13 +222,7 @@ function Invoke-ClipDetection {
         $null = Save-ClipRecord -Config $config -Record $Raw
         return $answer
     } $Raw -Metrics $knownUsage
-    if ($result.Status -eq 'Paused') {
-        # This guard runs before the model. A scheduled retry cannot duplicate a paid call.
-        $Raw.Status = 'Imported'
-        $Raw.JudgeAt = $previousAttempt
-        $null = Save-ClipRecord -Config $config -Record $Raw
-        return
-    }
+    if ($result.Status -eq 'Paused') { return }
     if ($result.OverTokenBudget) { $Run.Report.OverTokenBudget++ }
     if ($result.Status -eq 'OverBudget') {
         $Run.Stop = $true

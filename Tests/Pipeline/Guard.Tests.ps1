@@ -13,8 +13,15 @@ try {
     $record = Read-RunRecord $case
     if ($paused.Status -ne 'Paused' -or $paused.Reason -ne 'Cpu' -or $paused.Failed -or
         $paused.Pending -ne 1 -or $paused.Alert -ne 'None' -or !$test.Calls.Contains('Prepared') -or
-        $test.Calls.Contains('Judge') -or $record.Status -eq 'Judging') {
+        $paused.Processed -or $test.Calls.Contains('Judge') -or $record.Status -ne 'Imported' -or
+        $record['JudgeAt']) {
         throw 'A CPU pause after preparation must stop before the model and allow a scheduled retry.'
+    }
+    $rows = Get-ChildItem -LiteralPath "$($case.Config.Setup.Paths.Work)/Pipeline" -Filter '*.jsonl' |
+        Get-Content | ConvertFrom-Json
+    $attempt = @($rows | Where-Object Step -EQ Judge)
+    if ($attempt.Count -ne 1 -or $attempt[0].Result -ne 'Paused' -or $attempt[0].CostUsd -ne 0) {
+        throw 'A pause before the model must record one paused step and no charge.'
     }
     $test.Block = ''
     $resumed = Invoke-RunFixture $case
@@ -72,28 +79,58 @@ try {
 }
 finally { Clear-RunFixture $case }
 
-foreach ($cause in 'Unavailable', 'Canceled', 'Other') {
+foreach ($cause in 'Unavailable', 'Wrapped', 'Canceled', 'Other') {
     $case = New-RunFixture
     try {
-        $null = Add-RunInput $case
+        $source = Add-RunInput $case
         $test = $case.Config.Test
         $test.After = 'Prepared'
         $test.Block = switch ($cause) {
             'Unavailable' { 'Unavailable' }
+            'Wrapped' { 'Unavailable' }
             'Canceled' { '' }
             'Other' { 'Process' }
         }
-        $test.Crash = $cause
+        if ($cause -ne 'Unavailable') { $test.Crash = $cause }
         $result = Invoke-RunFixture $case
         if ($result.Status -ne 'Failed' -or $result.Alert -ne 'Sent' -or $test.Calls.Contains('Share')) {
             throw "The $cause case must remain visible as a failure."
         }
-        if ($cause -eq 'Canceled') {
+        if ($cause -in 'Unavailable', 'Wrapped') {
+            $record = Read-RunRecord $case
+            if ($result.Reason -ne 'Unavailable' -or $result.Processed -or $record['JudgeAt'] -or
+                $record.Status -ne 'Imported' -or $test.Calls.Contains('Judge')) {
+                throw 'A guard read error must keep the original state and report the failure.'
+            }
+            $lines = Get-ChildItem -LiteralPath "$($case.Config.Setup.Paths.Work)/Pipeline" -Filter '*.jsonl' |
+                Get-Content | ConvertFrom-Json
+            $failure = $lines | Where-Object Step -EQ Judge
+            if ($failure.Result -ne 'Failed' -or $failure.CostUsd -ne 0 -or
+                $failure.InputTokens -ne 0 -or $failure.OutputTokens -ne 0) {
+                throw 'A guard failure before the model has a known zero charge.'
+            }
+            $test.Block = ''
+            $retry = Invoke-RunFixture $case
+            if ($retry.Status -ne 'Complete' -or $retry.Processed -ne 1 -or
+                @($test.Calls -eq 'Judge').Count -ne 1) {
+                throw 'A clear guard must allow one automatic retry after a read error.'
+            }
+        }
+        elseif ($cause -eq 'Canceled') {
             $lines = Get-ChildItem -LiteralPath "$($case.Config.Setup.Paths.Work)/Pipeline" -Filter '*.jsonl' |
                 Get-Content | ConvertFrom-Json
             $answer = $lines | Where-Object Step -EQ Judge
             if ($answer.CostUsd -ne 0.13 -or $answer.Result -ne 'Failed') {
                 throw 'An unexpected model cancellation must retain the known charge.'
+            }
+            $test.Crash = ''
+            $test.Block = 'Cpu'
+            $pause = Invoke-RunFixture $case -File $source
+            $test.Block = ''
+            $next = Invoke-RunFixture $case
+            if ($pause.Status -ne 'Paused' -or $next.Status -ne 'Complete' -or $next.Pending -ne 1 -or
+                $test.Calls.Contains('Judge') -or (Read-RunRecord $case).Status -ne 'Judging') {
+                throw 'A pause on a manual retry must keep an uncertain model call on hold.'
             }
         }
     }

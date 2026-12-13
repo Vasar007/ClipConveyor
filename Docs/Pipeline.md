@@ -319,7 +319,8 @@ Use the local file on each host. Run the service command only in `Split`.
 ```
 
 Each active run writes `Pipeline/last-run.json` under the work folder.
-`Processed` counts detection attempts. `Pending` counts known recordings
+`Processed` counts detection attempts. A guard stop before the model
+keeps the previous state and adds no attempt. `Pending` counts known recordings
 that still need a decision or work, once per recording. This includes
 missing stock transfers. Each unknown folder adds one.
 An optional raw decision alone adds nothing. Each file or folder run
@@ -351,7 +352,7 @@ $report.Games[$key]
 | --- | --- |
 | `Busy` | Let the other run finish. A closed lock file is harmless. Never remove the lock during a run. |
 | `Paused` | Read `Reason`. Wait for the game to close, free space or restore resources. Then repeat the job. |
-| `Unavailable` | Inspect the live process list and resource readings. This guard failure stops the run. |
+| `Unavailable` | Fix the live process list or resource readings. The guard stops the run. A new job can retry after the fix. |
 | `RecordingChanged` | Compare the library file with the registered source. Restore the original before you repeat the probe. |
 | `OverBudget` | Inspect the [judge budget](Judge.md). The next day permits another attempt. Use `-File` for a deliberate earlier retry. |
 | `Failed` | Read `Step`, `Reason` and `Alert` in the local report. The command exits with an error. |
@@ -359,9 +360,14 @@ $report.Games[$key]
 | `IntakeUnverified` | Inspect the pending transfer in the register. Locate both expected paths and restore the missing source from a backup. |
 | `RecordingUnavailable` | Restore access to the recording. Keep the state until you can locate the file. |
 | `OutputUnverified` | Restore the approved outputs. The PC must prove both files before a move. |
-| `DecisionUnavailable` | Restore the service state and sync again. An old choice alone cannot start a move. |
+| `DecisionUnavailable` | Preserve both registers. Restore the matching service decisions and sync again. A conflict stops the batch. |
 | `UsageUnavailable` | Inspect the permissions, available space and last line of the usage log. Preserve the file before any repair. |
 | `RecycleUnverified` | Inspect the original, quarantine and Recycle Bin. The PC holds this recording for review. Do not retry removal. |
+
+Before a saved move can continue, both sides must agree on each clip
+and on the raw decision. For retention, the service must also report expiry.
+Keep the source and any copy in place. Use `-File` for other recordings
+while you compare the PC and service state with your backups.
 
 If a model call stopped in `Judging`, inspect its budget entry first.
 A file run can retry that recording. The runner keeps known charges

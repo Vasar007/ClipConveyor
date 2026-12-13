@@ -11,7 +11,11 @@ function Invoke-ClipJudge {
     $run = $Config.Test
     $run.Calls.Add('Prepared')
     if ($Guard) {
-        $allowed = & $Guard
+        try { $allowed = & $Guard }
+        catch {
+            if ($run.Crash -eq 'Wrapped') { throw [OperationCanceledException]::new('Guard error') }
+            throw
+        }
         if ($allowed -isnot [bool] -or !$allowed) {
             if ($run.Crash -eq 'Other') { throw 'A separate tool failed.' }
             throw [OperationCanceledException]::new('The model must wait.')

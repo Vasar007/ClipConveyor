@@ -91,6 +91,17 @@ try {
         throw 'A scheduled repeat must not spend again or repeat the budget notice on the same day.'
     }
     $test.JudgeStatus = 'Ready'
+    $stamp = (Read-RunRecord $case).JudgeAt
+    $test.Block = 'Cpu'
+    $test.After = 'Prepared'
+    $pause = Invoke-RunFixture $case -File $source
+    $record = Read-RunRecord $case
+    $test.Block = ''
+    $next = Invoke-RunFixture $case
+    if ($pause.Status -ne 'Paused' -or $pause.Processed -or $record.Status -ne 'OverBudget' -or
+        $record.JudgeAt -ne $stamp -or $next.Processed -or $test.Calls.Contains('Judge')) {
+        throw 'A paused manual retry must leave the daily budget hold in place.'
+    }
     $retry = Invoke-RunFixture $case -File $source
     if ($retry.Status -ne 'Complete' -or $retry.Processed -ne 1 -or !$test.Calls.Contains('Share')) {
         throw 'The operator must be able to retry one recording after a budget change.'
@@ -135,7 +146,25 @@ try {
     }
     $idle = Invoke-RunFixture $case -File $source
     if ($idle.Notified -or $test.Calls.Contains('Trim')) { throw 'A completed manual cut needs no new toast.' }
+    Rename-Item -LiteralPath $source -NewName 'stored.bin'
+    $test.Block = 'Process'
+    $paused = Invoke-RunFixture $case -File $source
+    if ($paused.Status -ne 'Paused' -or $paused.Reason -ne 'Process') {
+        throw 'A game must also pause the digest check of a completed manual trim.'
+    }
+    $test.Block = ''
     $trim = $raw.Candidates[0].TrimPath
+    $outside = Join-Path $case.Root.FullName 'outside.mp4'
+    [IO.File]::Copy($trim, $outside)
+    Import-Module "$($case.Root.FullName)/test checkout/Sources/Recordings/Recordings.psm1" -Scope Local
+    $raw.Candidates[0].TrimPath = $outside
+    $null = Save-ClipRecord -Config $case.Config -Record $raw
+    $refused = Invoke-RunFixture $case -File $source
+    if ($refused.Status -ne 'Failed' -or ![IO.File]::Exists($outside)) {
+        throw 'The manual trim path must stay in the library even if the digest matches.'
+    }
+    $raw.Candidates[0].TrimPath = $trim
+    $null = Save-ClipRecord -Config $case.Config -Record $raw
     [IO.File]::WriteAllText($trim, 'Trim 10 unrelated')
     $changed = Invoke-RunFixture $case -File $source
     if ($changed.Status -ne 'Failed' -or $changed.Reason -ne 'OutputUnverified' -or

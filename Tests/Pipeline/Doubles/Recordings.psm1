@@ -127,15 +127,16 @@ function Invoke-ClipCleanup {
             }
         }
     }
-    elseif ($test.Expire) {
+    elseif ($test.Expire -and !$raw['Transfer']) {
         if (!(& $Expire $raw)) { $state.Status = 'Pending'; return $state }
         if ($test.Crash -eq 'Expiry') { throw 'Stopped before saving expiry.' }
         foreach ($candidate in $raw.Candidates) {
             if ($candidate.Decision -eq 'Pending') { $candidate.Decision = 'Expired' }
         }
     }
-    else { return $state }
+    elseif (!$raw['Transfer']) { return $state }
     $test.Calls.Add('Move')
+    $raw.Remove('Transfer')
     $raw.Status = if ($raw.RawDecision -eq 'Archive') { 'Archived' } else { 'Quarantined' }
     $state.Status = $raw.Status
     $null = Save-ClipRecord $Config $raw
