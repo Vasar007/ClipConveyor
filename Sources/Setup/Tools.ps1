@@ -131,10 +131,13 @@ function Enable-ClipHook {
     }
 
     $arguments = '-C', $script:ProjectRoot
-    $current = Invoke-ClipTool git ($arguments + 'config' + '--get' + 'core.hooksPath') $TimeoutSeconds -Capture
-    if ($current.ExitCode -eq 0 -and $current.Output.TrimEnd() -ceq '.githooks') {
-        $local = Invoke-ClipTool git ($arguments + 'config' + '--local' + '--get-all' + 'core.hooksPath') $TimeoutSeconds -Capture
-        if ($local.ExitCode -eq 0 -and $local.Output.TrimEnd() -ceq '.githooks') { return }
+    # Compare one exact value. Whitespace can be part of a Git path.
+    $expected = '.githooks' + [char]0
+    $read = $arguments + 'config' + '--null'
+    $current = Invoke-ClipTool git ($read + '--get' + 'core.hooksPath') $TimeoutSeconds -Capture
+    if ($current.ExitCode -eq 0 -and $expected.Equals($current.Output)) {
+        $local = Invoke-ClipTool git ($read + '--local' + '--get-all' + 'core.hooksPath') $TimeoutSeconds -Capture
+        if ($local.ExitCode -eq 0 -and $expected.Equals($local.Output)) { return }
         if ($local.ExitCode -ne 1) { throw 'Cannot safely change the local Git hook path.' }
     }
     elseif ($current.ExitCode -ne 1) {

@@ -76,6 +76,10 @@ function Set-ClipBotToken {
     Assert-SetupError { & $setup -ConfigPath $file -Apply } 'cannot safely change'
     $hooks = git -C $project config --get core.hooksPath
     Assert-Setup ($hooks -ceq 'shared-hooks' -and -not [IO.Path]::Exists($work)) 'The inherited hook changed.'
+    [IO.File]::WriteAllLines($env:GIT_CONFIG_GLOBAL, [string[]]@('[core]', 'hooksPath = ".githooks "'))
+    Assert-SetupError { & $setup -ConfigPath $file -Apply } 'cannot safely change'
+    $hooks = git -C $project config --get core.hooksPath
+    Assert-Setup ('.githooks '.Equals($hooks) -and -not [IO.Path]::Exists($work)) 'Setup trimmed an inherited hook path.'
     [IO.File]::WriteAllText($env:GIT_CONFIG_GLOBAL, '')
     git -C $project config --local core.hooksPath other-hooks
     if ($LASTEXITCODE) { throw 'Cannot prepare the test hook path.' }
@@ -216,12 +220,20 @@ function Set-ClipBotToken {
     Write-SetupJson $file $pc
     $plan = & $setup -ConfigPath $file -Schedule Install
     Assert-Setup ($plan.ScheduleRequirements.Count -eq 0) 'Setup ignored explicit guard overrides.'
+    $hiddenName = if ($IsWindows) { 'sample 20410101.mp4' } else { '.sample 20410101.mp4' }
+    $hiddenRoot = Join-Path $recorder $hiddenName
+    [IO.File]::WriteAllText($hiddenRoot, '')
+    if ($IsWindows) { [IO.File]::SetAttributes($hiddenRoot, [IO.FileAttributes]::Hidden) }
+    Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
     $null = [IO.Directory]::CreateDirectory("$recorder/example")
     [IO.File]::WriteAllText("$recorder/example/no-date.mp4", '')
     Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
     [IO.File]::WriteAllText("$recorder/trial 20410101.MP4", '')
     Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'
-    [IO.File]::WriteAllText("$recorder/example/trial 20410101.MP4", '')
+    $hiddenGame = Join-Path "$recorder/example" $hiddenName
+    [IO.File]::WriteAllText($hiddenGame, '')
+    if ($IsWindows) { [IO.File]::SetAttributes($hiddenGame, [IO.FileAttributes]::Hidden) }
+    Assert-Setup ((& $setup -ConfigPath $file).Status -eq 'Preview') 'Setup overlooked a hidden game recording.'
     $pc.Recordings.SaveTimeFormat = 'yyyy-MM-dd'
     Write-SetupJson $file $pc
     Assert-SetupError { & $setup -ConfigPath $file } 'NamePattern'

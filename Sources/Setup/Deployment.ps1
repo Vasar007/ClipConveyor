@@ -47,7 +47,7 @@ function Assert-ClipRecordingPattern {
     $options = [IO.EnumerationOptions]::new()
     $options.RecurseSubdirectories = $true
     $options.MaxRecursionDepth = 1
-    $options.AttributesToSkip = $options.AttributesToSkip -bor [IO.FileAttributes]::ReparsePoint
+    $options.AttributesToSkip = [IO.FileAttributes]::ReparsePoint
     $options.IgnoreInaccessible = $false
     $found = $false
     foreach ($file in [IO.Directory]::EnumerateFiles($root, '*', $options)) {
