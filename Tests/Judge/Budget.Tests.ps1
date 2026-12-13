@@ -14,12 +14,15 @@ function Assert-Budget($Condition, [string] $Case) {
 
 function Assert-Failure([scriptblock] $Action, [string] $Reason, [array] $ExpectedUsage) {
     $failure = $null
-    try { $null = & $Action }
+    $emitted = 0
+    try { & $Action | ForEach-Object { $emitted++ } }
     catch { $failure = $_.Exception }
-    Assert-Budget ($failure.Message -like $Reason) "Expected a failure. $Reason"
+    Assert-Budget ($failure.Message -like $Reason -and !$emitted) "Expected a failure with no output. $Reason"
     if ($ExpectedUsage) {
         $data = $failure.Data
-        Assert-Budget ($data.Count -eq 3 -and $data['CostUsd'] -eq $ExpectedUsage[0] -and
+        Assert-Budget ($data.Count -eq 3 -and $data['CostUsd'] -is [decimal] -and
+            $data['InputTokens'] -is [long] -and $data['OutputTokens'] -is [long] -and
+            $data['CostUsd'] -eq $ExpectedUsage[0] -and
             $data['InputTokens'] -eq $ExpectedUsage[1] -and $data['OutputTokens'] -eq $ExpectedUsage[2]) 'Report only numeric usage on a paid failure.'
     }
 }
@@ -50,7 +53,7 @@ try {
     $double = @{
         Calls = 0; Preparations = 0; Output = ''; Code = 0
         Now = [DateTimeOffset]::Parse('2001-01-01T12:00:00+00:00')
-        CrossMidnight = $false; Interrupt = $false; HoldFile = $false
+        CrossMidnight = $false; Interrupt = $false; HoldFile = $false; BlockUpdate = $false
     }
     & $module {
         param($State)
@@ -71,6 +74,12 @@ try {
             param ($Arguments, $Directory)
             $script:stub.Calls++
             $script:stub.Limit = $Arguments[[array]::IndexOf($Arguments, '--max-budget-usd') + 1]
+            if ($script:stub.BlockUpdate) {
+                $rootPath = [IO.DirectoryInfo]::new($Directory).Parent.Parent.FullName
+                $entry = Get-ChildItem -LiteralPath $rootPath -Filter '*.json' -Recurse -File | Select-Object -First 1
+                $script:stub.Previous = "$($entry.FullName).partial"
+                [IO.File]::WriteAllText($script:stub.Previous, 'occupied')
+            }
             if ($script:stub.Interrupt) {
                 $lockPath = Join-Path ([IO.DirectoryInfo]::new($Directory).Parent.Parent.FullName) 'usage.lock'
                 try {
@@ -143,6 +152,15 @@ try {
     Assert-Failure { Invoke-Answer $bad } 'The judge did not return a successful structured answer.'
     $failed = @(Get-Charge | Where-Object Status -EQ Failed)
     Assert-Budget ($failed.Count -eq 3 -and ($failed.CostUsd | Measure-Object -Sum).Sum -eq 0.63) 'Record usage on failures.'
+
+    $double.BlockUpdate = $true
+    foreach ($answer in $ok, $bad) {
+        $config.Setup.Paths.Work = Join-Path $temp.FullName ([guid]::NewGuid().ToString('N'))
+        Assert-Failure { Invoke-Answer $answer } 'Cannot save the judge usage record.' -ExpectedUsage @(0.21d, 20, 11)
+        Assert-Budget ((Get-Charge).Status -ceq 'Reserved' -and
+            [IO.File]::ReadAllText($double.Previous) -ceq 'occupied') 'A failed update must preserve the reservation and prior file.'
+    }
+    $double.BlockUpdate = $false
 
     $config.Setup.Paths.Work = Join-Path $temp.FullName 'interrupted'
     $config.Judge.DailyBudgetUsd = 1

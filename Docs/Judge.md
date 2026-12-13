@@ -63,6 +63,9 @@ usage events and notices.
 If the video exceeds the approved duration, the judge stops before
 encoding or sending images. Refresh the recording and its approval.
 If the video is shorter, the judge uses the video duration.
+Times start at the beginning of the recording. The end includes
+any delay before the first video frame. Without a stream duration,
+the judge uses the format duration or a shorter Matroska video end.
 
 ## Understand the evidence
 

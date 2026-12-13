@@ -141,7 +141,8 @@ $badFields = [ordered]@{
         '-1e-29', '1.00000000000000000000000000001'
     Caption = '""', '"  "', '42', '["goal"]', ('"' + ('c' * 513) + '"'),
         '"Late goal #extra!"', ('"#' + $rareLetter + '"'), '"A\nB"', '"A\u202EB"',
-        '"Goal @example"', '"Visit https://example.invalid"', '"A\u2028B"'
+        '"Goal @example"', '"Visit https://example.invalid"', '"A\u2028B"',
+        '"See example.gg/team"', '"Watch example.invalid/team"', '"A\u061CB"', '"\u200B"'
     Reason = '""', '"\t"', 'false', '["goal"]', ('"' + ('r' * 513) + '"'), '"A\nB"', '"A\u2066B"'
     Game = '"Other"', '"demo"', '["Demo"]', '42'
     Tags = '"goal"', '[null]', '[3]', '[["goal"]]', '[""]', '["#goal"]', '["42_"]',
@@ -161,6 +162,11 @@ foreach ($field in $badFields.Keys) {
         $index++
     }
 }
+
+$joined = $clip.Clone()
+$joined.Caption = [char]::ConvertFromUtf32(0x1F469) + [char]0x200D + [char]::ConvertFromUtf32(0x1F4BB)
+$emoji = ConvertFrom-ClipJudgeResult -Json (ConvertTo-Answer $joined) -Raw $raw -Config $config
+Assert-Result ($emoji.Candidates[0].Caption -ceq $joined.Caption) 'Keep a joiner inside a visible emoji.'
 
 $outside = $last.Clone()
 $outside.Start = 100

@@ -39,7 +39,7 @@ function Assert-JudgeGame {
 function Test-JudgeControl {
     param ([string] $Text)
 
-    return $Text -match '[\p{Cc}\p{Zl}\p{Zp}\u200E\u200F\u202A-\u202E\u2066-\u2069]'
+    return $Text -match '^[\s\p{Cf}]*$|[\p{Cc}\p{Zl}\p{Zp}\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]'
 }
 
 function Assert-JudgeInput {
@@ -151,7 +151,9 @@ function Get-JudgeCandidate {
             throw 'Invalid candidate text.'
         }
     }
-    if ($caption -match '(?:@\w+|(?:https?://|www\.|t\.me/)\S+)') { throw 'Keep links and mentions out of the caption.' }
+    if ($caption -match '(?:@\w+|(?:https?://|www\.|(?:[a-z0-9-]+\.)+[a-z]{2,}/)\S+)') {
+        throw 'Keep links and mentions out of the caption.'
+    }
     foreach ($suffix in $caption.Split('#') | Select-Object -Skip 1) {
         if (Test-JudgeTag $suffix -Prefix) { throw 'Keep hashtags out of the caption.' }
     }
@@ -479,6 +481,25 @@ function Invoke-JudgeSheet {
     }
 }
 
+function Get-JudgeVideoEnd {
+    param ([IDictionary] $Video, [IDictionary] $Format)
+
+    if ($null -ne $Video['duration']) {
+        $origin = [double] ($Format['start_time'] ?? 0)
+        $start = [double] ($Video['start_time'] ?? $origin)
+        return [double] $Video.duration + [math]::Max(0.0, $start - $origin)
+    }
+
+    # The format duration already includes any delay before the first frame.
+    $end = [double] $Format['duration']
+    if ($Video['tags'] -and $Video.tags['DURATION'] -match '^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$') {
+        # A Matroska tag can give a shorter end. Convert the sum only once.
+        $seconds = 3600d * [decimal]$Matches[1] + 60d * [decimal]$Matches[2] + [decimal]$Matches[3]
+        $end = [math]::Min($end, [double][string]$seconds)
+    }
+    return $end
+}
+
 function Invoke-JudgeEvidencePreparation {
     param([System.Collections.IDictionary]$Raw, [System.Collections.IDictionary]$Config, [string]$Directory)
 
@@ -489,18 +510,13 @@ function Invoke-JudgeEvidencePreparation {
     }
     $probe = Invoke-JudgeProcess -Executable $run.Tools.FFprobe -Directory $Directory -TimeoutSeconds $run.Timeout `
         -Role FFprobe -Arguments @('-v', 'error', '-protocol_whitelist', 'file', '-show_entries',
-        'stream=codec_type,duration:stream_disposition=attached_pic:stream_tags=duration:format=duration',
+        'stream=codec_type,duration,start_time:stream_disposition=attached_pic:stream_tags=duration:format=duration,start_time',
         '-of', 'json', '-i', $Raw.Path)
     if ($probe.ExitCode -ne 0) { throw 'FFprobe could not read the recording.' }
     $info = $probe.StdOut | ConvertFrom-Json -AsHashtable
     $video = $info.streams | Where-Object { $_.codec_type -eq 'video' -and !$_.disposition.attached_pic } | Select-Object -First 1
     if (!$video) { throw 'The recording has no video.' }
-    $duration = [double]($video['duration'] ?? $info.format['duration'])
-    # Matroska can store the video duration in a tag when the audio lasts longer.
-    if (!$video['duration'] -and $video['tags'] -and
-        $video.tags['DURATION'] -match '^(\d+):([0-5]\d):([0-5]\d(?:\.\d+)?)$') {
-        $duration = 3600 * [double]$Matches[1] + 60 * [double]$Matches[2] + [double]$Matches[3]
-    }
+    $duration = Get-JudgeVideoEnd $video ($info['format'] ?? @{})
     if (![double]::IsFinite($duration) -or $duration -le 0) { throw 'The video duration must be positive.' }
     if ($duration -gt [double] $Raw.Duration) {
         throw 'The video exceeds its approved duration. Refresh the recording before another run.'
@@ -672,13 +688,18 @@ function Write-JudgeCharge {
 
     $temp = "$Path.partial"
     $json = ConvertTo-Json -InputObject $Record -Compress
-    $file = [File]::Open($temp, [FileMode]::CreateNew, [FileAccess]::Write, [FileShare]::None)
     try {
-        $file.Write([Encoding]::UTF8.GetBytes($json))
-        $file.Flush($true)
+        $file = [File]::Open($temp, [FileMode]::CreateNew, [FileAccess]::Write, [FileShare]::None)
+        try {
+            $file.Write([Encoding]::UTF8.GetBytes($json))
+            $file.Flush($true)
+        }
+        finally { $file.Dispose() }
+        [File]::Move($temp, $Path, $Update.IsPresent)
     }
-    finally { $file.Dispose() }
-    [File]::Move($temp, $Path, $Update.IsPresent)
+    catch {
+        throw 'Cannot save the judge usage record.'
+    }
 }
 
 function Read-JudgeResponse {
@@ -763,22 +784,20 @@ function Invoke-JudgeRequest {
         $record[$key] = $reply[$key]
     }
     try {
-        if ($reply.Subtype -cin 'error_max_budget_usd', 'error_max_turns' -or
-            $reply.CostUsd -ge $Allowance.Limit -or $reply.Turns -gt $judge.MaxTurns) {
-            $result = Get-JudgeResult 'OverBudget'
+        try {
+            if ($reply.Subtype -cin 'error_max_budget_usd', 'error_max_turns' -or
+                $reply.CostUsd -ge $Allowance.Limit -or $reply.Turns -gt $judge.MaxTurns) {
+                $result = Get-JudgeResult 'OverBudget'
+            }
+            elseif ($process.ExitCode -ne 0 -or $reply.Failed -or $reply.Subtype -cne 'success' -or !$reply.Answer) {
+                throw 'The judge did not return a successful structured answer.'
+            }
+            else {
+                $result = ConvertFrom-ClipJudgeResult -Json $reply.Answer -Raw $Raw -Config $Config
+            }
+            $record.Status = $result.Status
         }
-        elseif ($process.ExitCode -ne 0 -or $reply.Failed -or $reply.Subtype -cne 'success' -or !$reply.Answer) {
-            throw 'The judge did not return a successful structured answer.'
-        }
-        else {
-            $result = ConvertFrom-ClipJudgeResult -Json $reply.Answer -Raw $Raw -Config $Config
-        }
-        $record.Status = $result.Status
-        $result.CostUsd = $reply.CostUsd
-        $result.InputTokens = $reply.InputTokens
-        $result.OutputTokens = $reply.OutputTokens
-        $result.OverTokenBudget = $reply.InputTokens + $reply.OutputTokens -gt $judge.TokenBudget
-        return $result
+        finally { Write-JudgeCharge $path $record -Update }
     }
     catch {
         foreach ($key in 'CostUsd', 'InputTokens', 'OutputTokens') {
@@ -786,7 +805,11 @@ function Invoke-JudgeRequest {
         }
         throw
     }
-    finally { Write-JudgeCharge $path $record -Update }
+    $result.CostUsd = $reply.CostUsd
+    $result.InputTokens = $reply.InputTokens
+    $result.OutputTokens = $reply.OutputTokens
+    $result.OverTokenBudget = $reply.InputTokens + $reply.OutputTokens -gt $judge.TokenBudget
+    return $result
 }
 
 function Invoke-JudgeCleanup {

@@ -46,30 +46,49 @@ function Get-TestStream([string]$Path) {
     ($json | ConvertFrom-Json).streams
 }
 
-function Invoke-ProbeCase([double]$Approved, [string]$Probed) {
+function Invoke-ProbeCase([double]$Approved, [hashtable]$Video, [hashtable]$Format = @{}) {
     $record = @{ Duration = $Approved; Path = Join-Path $temp.FullName 'copy.mp4' } | ConvertTo-Json | ConvertFrom-Json -AsHashtable
     $stubs = @{ Judge = $config.Judge; Setup = @{ Tools = @{ FFprobe = 'unused' } } }
     & $module {
-        param($Raw, $Settings, $DurationText, $Check, $Work)
-        $Check.Video = @{ codec_type = 'video'; duration = $DurationText; disposition = @{ attached_pic = 0 } }
+        param($Raw, $Settings, $Stream, $Check, $Work, $Container)
+        $Check.Format = $Container
+        $Check.Video = @{ codec_type = 'video'; disposition = @{ attached_pic = 0 } } + $Stream
         function Invoke-JudgeProcess {
-            @{ ExitCode = 0; StdOut = ConvertTo-Json @{ streams = @($Check.Video) } -Depth 4 }
+            $info = @{ streams = @($Check.Video); format = $Check.Format }
+            @{ ExitCode = 0; StdOut = ConvertTo-Json $info -Depth 4 }
         }
         function Invoke-JudgeFFmpeg { $Check.Calls++ }
         function Invoke-JudgeSheet { param($Run, $Kind, $Start) @{ Kind = $Kind; Start = $Start; Duration = $Run.Duration } }
         Invoke-JudgeEvidencePreparation $Raw $Settings $Work
-    } $record $stubs $Probed $track $temp.FullName
+    } $record $stubs $Video $track $temp.FullName $Format
 }
 
 $temp = [IO.Directory]::CreateTempSubdirectory('clip-judge-evidence-')
 try {
     $track = @{ Calls = 0 }
     $failure = $null
-    try { $null = Invoke-ProbeCase 300 '600' }
+    try { $null = Invoke-ProbeCase 300 @{ duration = '600' } }
     catch { $failure = $_.Exception.Message }
     Assert-Evidence ($failure -like 'The video exceeds its approved duration.*' -and !$track.Calls) 'Block stale durations before an encode.'
-    $restored = Invoke-ProbeCase 300.033333 '300.033333'
+    $restored = Invoke-ProbeCase 300.033333 @{ duration = '300.033333' }
     Assert-Evidence ($restored.Duration -eq 300.033333 -and $track.Calls -eq 1) 'Accept a precise duration after a JSON round trip.'
+    $tagged = Invoke-ProbeCase 308.018 @{ tags = @{ DURATION = '00:05:08.018000000' } } @{ duration = '308.018000' }
+    Assert-Evidence ($tagged.Duration -eq 308.018 -and $track.Calls -eq 2) 'Equal Matroska and register times must agree.'
+    $failure = $null
+    try { $null = Invoke-ProbeCase 308.018 @{ tags = @{ DURATION = '00:05:08.018000001' } } @{ duration = '309' } }
+    catch { $failure = $_.Exception.Message }
+    Assert-Evidence ($failure -like 'The video exceeds its approved duration.*' -and $track.Calls -eq 2) 'Reject a longer video tag.'
+
+    $delayed = Invoke-ProbeCase 6.3 @{ duration = '6'; start_time = '0.300000' } @{ duration = '7' }
+    Assert-Evidence ($delayed.Duration -eq 6.3 -and $delayed.Sheets[-1].Start -eq 2.3) 'Measure the video end from recording start.'
+    $shifted = Invoke-ProbeCase 7 @{ duration = '6'; start_time = '12.3' } @{ start_time = '12' }
+    Assert-Evidence ([math]::Abs($shifted.Duration - 6.3) -lt 1e-10) 'Subtract a nonzero recording start.'
+    $early = Invoke-ProbeCase 6 @{ duration = '6'; start_time = '0' } @{ start_time = '1' }
+    Assert-Evidence ($early.Duration -eq 6) 'Ignore negative start offsets.'
+    $fallback = Invoke-ProbeCase 6.3 @{ start_time = '0.3' } @{ duration = '6.3' }
+    Assert-Evidence ($fallback.Duration -eq 6.3) 'The format duration already includes the delay.'
+    $missing = Invoke-ProbeCase 6 @{ duration = '6' } @{ start_time = '-1' }
+    Assert-Evidence ($missing.Duration -eq 6) 'A missing stream start must follow the recording start.'
 
     $peaks = [double[]]::new(200)
     $peaks[39] = 1
@@ -134,6 +153,23 @@ try {
         $expected = (40 + 8 * $second - 16) * 255 / 219
         Assert-Evidence ([math]::Abs($pixels[$last] - $expected) -lt 5) "The last $($sheet.Kind) frame has the wrong time."
     }
+
+    # Audio starts at zero. The white frame at video time 0.7 belongs at recording time 1.
+    $offset = Join-Path $temp.FullName 'delayed.mp4'
+    $tone = "aevalsrc='sin(440*PI*t)*lt(t,0.25)':s=8000:d=6.3"
+    $flash = "nullsrc=s=128x72:r=10:d=6,geq=lum='if(between(T,0.55,0.85),235,16)':cb=128:cr=128"
+    $null = Invoke-TestMedia $tools.FFmpeg ($common + @('-f', 'lavfi', '-i', $tone, '-itsoffset', '0.3',
+        '-f', 'lavfi', '-i', $flash, '-map', '1:v', '-map', '0:a', '-threads', '1', '-c:v', 'libx264',
+        '-bf', '0', '-fps_mode', 'passthrough', '-c:a', 'aac', $offset))
+    $shift = Invoke-TestRecording $offset 'delayed'
+    $columns = $shift.Levels | ConvertFrom-Csv
+    Assert-Evidence ($shift.Duration -eq 6.3 -and $shift.Sheets[-1].Start -eq 2.3 -and
+        $columns.Count -eq 7 -and [double]$columns[0].game_dbfs -gt -15) 'Keep the sound before the first video frame.'
+    $gray = Join-Path $temp.FullName 'delayed.gray'
+    $null = Invoke-TestMedia $tools.FFmpeg ($common + @('-i', $shift.Sheets[0].Path, '-pix_fmt', 'gray',
+        '-threads', '1', '-f', 'rawvideo', $gray))
+    $pixels = [IO.File]::ReadAllBytes($gray)
+    Assert-Evidence ($pixels[36 * 256 + 64] -lt 20 -and $pixels[36 * 256 + 192] -gt 220) 'Sheet times must use the recording start.'
 
     $single = Join-Path $temp.FullName 'single.mkv'
     $null = Invoke-TestMedia $tools.FFmpeg ($common + @('-i', $source, '-map', '0:v', '-map', '0:a:1',
