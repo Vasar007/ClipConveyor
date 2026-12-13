@@ -1,0 +1,8 @@
+{
+  "default": true,
+  // Keep paragraphs and command examples on a single line when useful.
+  "MD013": false,
+  "MD024": { "siblings_only": true },
+  // The issue and pull request templates start with comments or metadata.
+  "MD041": false
+}

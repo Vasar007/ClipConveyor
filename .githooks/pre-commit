@@ -1,0 +1,2 @@
+#!/bin/sh
+exec pwsh -NoLogo -NoProfile -NonInteractive -File ./Tools/Test-RepositoryData.ps1
