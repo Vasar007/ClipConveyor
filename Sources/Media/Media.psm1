@@ -300,7 +300,7 @@ function Get-ShareArgument {
 function Write-MediaFile {
     param(
         [string] $Source, [string] $Target, [string] $Seek, [string] $Time,
-        [string[]] $Options, [IDictionary] $Config
+        [string[]] $Options, [IDictionary] $Config, [double] $VideoDelay
     )
 
     $threads = [int] $Config.Media.Threads
@@ -309,8 +309,13 @@ function Write-MediaFile {
         '-nostdin', '-hide_banner', '-v', 'error', '-n', '-filter_threads', $threads,
         '-filter_complex_threads', $threads, '-threads', $threads
     )
-    # Even a seek to zero can skip audio packets before the first video keyframe.
-    if ($Seek -ne '0') { $arguments += @('-ss', $Seek) }
+    # Input seeking can skip audio before the first picture, even on a seek to zero.
+    $seconds = [double] $Seek
+    if ($seconds -gt 0) {
+        if ($seconds -ge $VideoDelay) { $arguments += @('-ss', $Seek) }
+        elseif ($Options -contains 'copy') { $arguments += @('-itsoffset', "-$Seek") }
+        else { $Options = @('-ss', $Seek) + $Options }
+    }
     $arguments += @(
         '-protocol_whitelist', 'file', '-f', 'mov', '-i', $Source,
         '-t', $Time, '-map', '0:V:0', '-map_metadata', '-1', '-map_chapters', '-1'
@@ -335,7 +340,7 @@ function Write-ShareFile {
     for ($attempt = 1; $attempt -le $media.EncodeAttempts; $attempt++) {
         if ($rate -le 0) { throw 'The size limit leaves no room for video.' }
         $encode = $options + @('-b:v', [long] $rate, '-maxrate:v', [long] $rate, '-bufsize:v', [long] ($rate * 2))
-        Write-MediaFile $Raw.Path $Target $Interval.Seek $Interval.Time $encode $Config
+        Write-MediaFile $Raw.Path $Target $Interval.Seek $Interval.Time $encode $Config ($Info.VideoStart - $Info.StartTime)
         $size = [FileInfo]::new($Target).Length
         if ($size -lt $maximum) { return }
         [File]::Delete($Target)
@@ -425,7 +430,7 @@ function Write-TrimFile {
     $length = $Interval.Length + ($Interval.Start - $key.Start)
     $seek = $key.Start.ToString('0.######', [CultureInfo]::InvariantCulture)
     $time = $length.ToString('0.######', [CultureInfo]::InvariantCulture)
-    Write-MediaFile $Raw.Path $Target $seek $time @('-map', '0:a?', '-c', 'copy') $Config
+    Write-MediaFile $Raw.Path $Target $seek $time @('-map', '0:a?', '-c', 'copy') $Config ($Info.VideoStart - $Info.StartTime)
     $first = Get-VideoPacket $Target '%+#1' $Config
     if ($first.flags -notlike 'K*' -or $first.data_hash -ne $key.Hash) {
         throw 'The cut does not start with the selected keyframe.'

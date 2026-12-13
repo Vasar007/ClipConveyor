@@ -29,11 +29,12 @@ function Assert-Rejection {
 }
 
 function Assert-WriterGuard {
-    param([DirectoryInfo] $Folder)
+    param([DirectoryInfo] $Folder, [ValidateSet('New-ClipShare', 'New-ClipTrim')] [string] $Writer)
 
     $guardWriter = @'
 $mediaModule = Import-Module -Name ([Console]::ReadLine()) -PassThru
 $work = [Console]::ReadLine()
+$command = [Console]::ReadLine()
 & $mediaModule {
     function script:Read-MediaInfo {
         [IO.File]::WriteAllText($args[1].Marker, 'Unexpected probe')
@@ -42,13 +43,14 @@ $work = [Console]::ReadLine()
 }
 $config = @{ Setup = @{ Paths = @{ Work = $work } }; Marker = Join-Path $work 'probe.txt' }
 $inputRaw = @{ Path = Join-Path $work 'input.mp4'; Game = 'Test' }
-New-ClipShare -Raw $inputRaw -Candidate @{ Start = 0; End = 1 } -Config $config `
-    -OutputPath (Join-Path $work 'misplaced.mp4') -ErrorAction SilentlyContinue
+$wrongFolder = if ($command -eq 'New-ClipTrim') { Join-Path $work 'Media' } else { $work }
+& $command -Raw $inputRaw -Candidate @{ Start = 0; End = 1 } -Config $config `
+    -OutputPath (Join-Path $wrongFolder 'misplaced.mp4') -ErrorAction SilentlyContinue
 '@
-    $guardFailure = $module.Path, $folder.FullName | & pwsh -NoLogo -NoProfile -NonInteractive -Command $guardWriter 2>&1
+    $guardFailure = $module.Path, $folder.FullName, $Writer | & pwsh -NoLogo -NoProfile -NonInteractive -Command $guardWriter 2>&1
     if ($LASTEXITCODE -eq 0 -or [File]::Exists((Join-Path $folder.FullName 'probe.txt')) -or
         "$guardFailure" -notlike '*output directory*') {
-        throw 'A caller bypassed the output directory guard.'
+        throw "A caller bypassed the output directory guard in $Writer."
     }
 }
 
@@ -72,12 +74,14 @@ function Assert-DelayedVideo {
         throw 'The recording duration must include the lead before the first picture.'
     }
     $recording = @{ Path = $path; Game = 'Test'; SavedAt = '2001-02-03T04:05:06Z' }
-    $interval = @{ Start = 0; End = 1 }
-    $cut = New-ClipTrim $recording $interval $Config
-    $share = New-ClipShare $recording $interval $Config
-    if (-not (Test-ClipOutput $cut.Path 1 $Config -Kind Trim) -or
-        -not (Test-ClipOutput $share.Path 1 $Config -Kind Share)) {
-        throw 'The first picture must remain available in both outputs from zero.'
+    foreach ($start in 0.0, 0.05) {
+        $interval = @{ Start = $start; End = $start + 1 }
+        $cut = New-ClipTrim $recording $interval $Config
+        $share = New-ClipShare $recording $interval $Config
+        if (-not (Test-ClipOutput $cut.Path 1 $Config -Kind Trim) -or
+            -not (Test-ClipOutput $share.Path 1 $Config -Kind Share)) {
+            throw 'Both outputs must keep the first picture and the leading audio.'
+        }
     }
 }
 
@@ -150,7 +154,8 @@ if ($LASTEXITCODE -eq 0 -or "$failure" -notlike '*simple MP4*') {
 
 $folder = [Directory]::CreateTempSubdirectory('media-safety-')
 try {
-    Assert-WriterGuard $folder
+    Assert-WriterGuard $folder New-ClipShare
+    Assert-WriterGuard $folder New-ClipTrim
     $source = Join-Path $folder.FullName 'source [1] & (test).mp4'
     & ffmpeg -nostdin -v error -n -f lavfi -i 'testsrc2=s=420x180:r=30:d=4' `
         -f lavfi -i 'sine=f=440:r=48000:d=4' -map 0:v -map 1:a -c:v libx264 -preset veryfast `
