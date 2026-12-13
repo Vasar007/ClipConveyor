@@ -1,3 +1,9 @@
+<#
+.SYNOPSIS
+Makes a 60-second H.264 recording with two audio tracks.
+.PARAMETER OutputPath
+Choose a new MP4 file in an existing folder.
+#>
 #requires -Version 7.4
 param(
     [Parameter(Mandatory)]

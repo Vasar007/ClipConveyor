@@ -77,7 +77,7 @@ function Read-MediaInfo {
 
     $file = Get-MediaPath $Path
     if (-not [File]::Exists($file)) { throw [InvalidDataException]::new('The video file is missing.') }
-    $fields = 'stream=codec_type,codec_name,codec_tag_string,width,height,duration,sample_aspect_ratio' +
+    $fields = 'stream=codec_type,codec_name,codec_tag_string,width,height,start_time,duration,sample_aspect_ratio' +
         ':stream_disposition=attached_pic:format=duration,start_time'
     $probe = Invoke-MediaTool FFprobe @(
         '-v', 'error', '-protocol_whitelist', 'file', '-f', 'mov',
@@ -103,6 +103,7 @@ function Read-MediaInfo {
         VideoTag = $video.codec_tag_string
         PixelAspect = $video['sample_aspect_ratio']
         StartTime = [double] $probe.format['start_time']
+        VideoStart = [double] ($video['start_time'] ?? $probe.format['start_time'])
         ContainerDuration = [double] $probe.format['duration']
     }
 }
@@ -114,6 +115,7 @@ function Get-ClipMediaInfo {
         [Parameter(Mandatory)] [IDictionary] $Config
     )
 
+    $ErrorActionPreference = 'Stop'
     $info = Read-MediaInfo $Path $Config
     return @{
         Duration = $info.Duration
@@ -141,9 +143,14 @@ function Get-ClipOutputPath {
         [string[]] $ReservedPaths = @()
     )
 
+    $ErrorActionPreference = 'Stop'
     $directory = Get-MediaDirectory $Kind $Raw $Config
     $name = if ($Kind -eq 'Share') { $Config.Media.ShareName } else { $Config.Media.TrimName }
     if ($name.Contains('{time}')) {
+        if ($Raw.SavedAt -isnot [DateTimeOffset] -and
+            ($Raw.SavedAt -isnot [string] -or $Raw.SavedAt -notmatch '(Z|[+-]\d\d:\d\d)$')) {
+            throw 'Supply the saved time as an ISO timestamp with an offset.'
+        }
         $saved = [DateTimeOffset] $Raw.SavedAt
         $name = $name.Replace('{time}', $saved.ToString('HHmm_dd_MM_yyyy', [CultureInfo]::InvariantCulture))
     }
@@ -154,7 +161,10 @@ function Get-ClipOutputPath {
 
     $stem = [Path]::GetFileNameWithoutExtension($name)
     $path = [Path]::Combine($directory, $name)
-    $reserved = @($ReservedPaths) + @($Candidate['SharePath'], $Candidate['TrimPath'])
+    $pending = @($ReservedPaths) + @($Candidate['SharePath'], $Candidate['TrimPath'])
+    $reserved = foreach ($item in $pending) {
+        if ($item) { Get-MediaPath $item }
+    }
     for ($i = 1; [Path]::Exists($path) -or $path -in $reserved; $i++) {
         $path = [Path]::Combine($directory, "$($stem)_$i.mp4")
     }
@@ -198,13 +208,15 @@ function Get-VideoPacket {
 }
 
 function Get-CutStart {
-    param([string] $Path, [double] $Start, [double] $Origin, [IDictionary] $Config)
+    param([string] $Path, [double] $Start, [IDictionary] $Info, [IDictionary] $Config)
 
     $limit = [double] $Config.Media.KeyframeTolerance
     if ($limit -lt 0 -or $limit -gt 0.5) { throw 'Set the keyframe limit between 0 and 0.5 seconds.' }
-    $target = $Start + $Origin
+    $origin = $Info.StartTime
+    # Audio can begin before the first picture. Keep that audio for a cut from zero.
+    $target = [Math]::Max($Start + $origin, $Info.VideoStart)
     # A seek can land on a later presentation time when the codec reorders frames.
-    $from = [Math]::Max($Origin, $target - $limit)
+    $from = [Math]::Max($origin, $target - $limit)
     $window = [string]::Format([CultureInfo]::InvariantCulture, '{0:0.######}%{1:0.######}', $from, ($target + 0.5))
     $key = Get-VideoPacket $Path $window $Config |
         Where-Object { $_.flags -like 'K*' -and [double] $_.pts_time -le $target } |
@@ -212,17 +224,19 @@ function Get-CutStart {
     if (-not $key -or ($target - [double] $key.pts_time) -gt ($limit + 0.000001)) {
         throw 'No keyframe lies within the allowed time before the clip. Choose a different start.'
     }
-    return @{ Start = [double] $key.pts_time - $Origin; Hash = $key.data_hash }
+    return @{ Start = [Math]::Min($Start, [double] $key.pts_time - $origin); Hash = $key.data_hash }
 }
 
 function Get-ShareFrame {
     param([IDictionary] $Info, [string] $Game, [IDictionary] $Media)
 
-    $pixel = 1.0
+    $pixelWidth = 1.0
+    $pixelHeight = 1.0
     if ($Info.PixelAspect -match '^([1-9]\d*):([1-9]\d*)$') {
-        $pixel = [double] $Matches[1] / [double] $Matches[2]
+        $pixelWidth = [double] $Matches[1]
+        $pixelHeight = [double] $Matches[2]
     }
-    $ratio = $Info.Width * $pixel / $Info.Height
+    $ratio = ($Info.Width * $pixelWidth) / ($Info.Height * $pixelHeight)
     $limit = [double] $Media.AspectLimit
     if (-not [double]::IsFinite($limit) -or $limit -lt (16 / 9)) {
         throw 'Set the aspect limit to at least 16:9.'
@@ -231,7 +245,7 @@ function Get-ShareFrame {
         return @{ Width = $Info.Width; Height = $Info.Height; Filter = $null }
     }
 
-    $gameKey = $Media.GameRules.Keys | Where-Object { $_ -eq $Game } | Select-Object -First 1
+    $gameKey = $Media.GameRules.psbase.Keys | Where-Object { $_ -eq $Game } | Select-Object -First 1
     $rule = if ($gameKey) { $Media.GameRules[$gameKey] } else { $Media.WideFrame }
     if ($rule.Action -eq 'Scale') {
         $width = [int] ($rule['Width'] ?? $Media.WideFrame.Width)
@@ -240,7 +254,7 @@ function Get-ShareFrame {
         return @{ Width = $width; Height = $height; Filter = "scale=$($width):$height" }
     }
     if ($rule.Action -eq 'Crop') {
-        $width = 2 * [Math]::Floor($Info.Height * $limit / $pixel / 2)
+        $width = 2 * [Math]::Floor($Info.Height * $limit * $pixelHeight / $pixelWidth / 2)
         return @{ Width = $width; Height = $Info.Height; Filter = "crop=$($width):$($Info.Height)" }
     }
     throw 'Set the wide frame action to Scale or Crop.'
@@ -360,12 +374,13 @@ function Read-CheckedOutput {
         }
     }
 
-    # A truncated file can still have a complete index and plausible durations.
+    # Decode past the index. Keep the input time base so uneven frame times stay distinct.
     Invoke-MediaTool FFmpeg @(
         '-nostdin', '-v', 'error', '-xerror', '-abort_on', 'empty_output+empty_output_stream',
         '-threads', [int] $media.Threads, '-filter_threads', '1', '-err_detect', 'explode',
         '-protocol_whitelist', 'file', '-f', 'mov', '-i', $Path,
-        '-map', '0:V:0', '-map', '0:a?', '-threads', '1', '-f', 'null', '-'
+        '-map', '0:V:0', '-map', '0:a?', '-threads', '1',
+        '-fps_mode:v', 'passthrough', '-enc_time_base:v', 'demux', '-f', 'null', '-'
     ) $Config
     return $info
 }
@@ -380,6 +395,7 @@ function Test-ClipOutput {
         [ValidateSet('Share', 'Trim')] [string] $Kind
     )
 
+    $ErrorActionPreference = 'Stop'
     $lead = if ($Kind -eq 'Share') { 0.0 } else { [double] $Config.Media.KeyframeTolerance }
     try {
         $null = Read-CheckedOutput $Path $ExpectedDuration $Kind $Config $lead
@@ -394,7 +410,7 @@ function Write-TrimFile {
         [IDictionary] $Interval, [IDictionary] $Config
     )
 
-    $key = Get-CutStart $Raw.Path $Interval.Start $Info.StartTime $Config
+    $key = Get-CutStart $Raw.Path $Interval.Start $Info $Config
     $length = $Interval.Length + ($Interval.Start - $key.Start)
     $seek = $key.Start.ToString('0.######', [CultureInfo]::InvariantCulture)
     $time = $length.ToString('0.######', [CultureInfo]::InvariantCulture)
@@ -409,7 +425,7 @@ function Write-TrimFile {
 function Write-ClipOutput {
     param(
         [string] $Kind, [IDictionary] $Raw, [IDictionary] $Candidate,
-        [IDictionary] $Config, [string] $OutputPath
+        [IDictionary] $Config, [string] $OutputPath, [scriptblock] $BeforePublish
     )
 
     $directory = Get-MediaDirectory $Kind $Raw $Config
@@ -426,7 +442,7 @@ function Write-ClipOutput {
     $source = Read-MediaInfo $Raw.Path $Config
     $interval = Get-MediaInterval $Candidate $source.Duration
     $null = [Directory]::CreateDirectory($directory)
-    $temporary = [Path]::Combine($directory, [Path]::GetRandomFileName())
+    $temporary = [Path]::Combine($directory, ".clip-$([Guid]::NewGuid().ToString('N')).partial")
     try {
         if ($Kind -eq 'Share') {
             $frame = Get-ShareFrame $source $Raw.Game $Config.Media
@@ -447,6 +463,7 @@ function Write-ClipOutput {
         }
 
         $size = [FileInfo]::new($temporary).Length
+        if ($BeforePublish) { $null = & $BeforePublish $temporary }
         [File]::Move($temporary, $path, $false)
         return @{ Path = $path; Duration = $result.Duration; Size = $size }
     }
@@ -459,11 +476,13 @@ function New-ClipShare {
         [Parameter(Mandatory)] [IDictionary] $Raw,
         [Parameter(Mandatory)] [IDictionary] $Candidate,
         [Parameter(Mandatory)] [IDictionary] $Config,
-        [string] $OutputPath
+        [string] $OutputPath,
+        [scriptblock] $BeforePublish
     )
 
+    $ErrorActionPreference = 'Stop'
     if ($PSCmdlet.ShouldProcess('Review video', 'Encode the clip')) {
-        Write-ClipOutput Share $Raw $Candidate $Config $OutputPath
+        Write-ClipOutput Share $Raw $Candidate $Config $OutputPath $BeforePublish
     }
 }
 
@@ -473,11 +492,13 @@ function New-ClipTrim {
         [Parameter(Mandatory)] [IDictionary] $Raw,
         [Parameter(Mandatory)] [IDictionary] $Candidate,
         [Parameter(Mandatory)] [IDictionary] $Config,
-        [string] $OutputPath
+        [string] $OutputPath,
+        [scriptblock] $BeforePublish
     )
 
+    $ErrorActionPreference = 'Stop'
     if ($PSCmdlet.ShouldProcess('Approved clip', 'Copy the video and audio tracks')) {
-        Write-ClipOutput Trim $Raw $Candidate $Config $OutputPath
+        Write-ClipOutput Trim $Raw $Candidate $Config $OutputPath $BeforePublish
     }
 }
 

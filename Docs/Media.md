@@ -25,9 +25,11 @@ flowchart TD
 1. Call `Get-ClipMediaInfo -Path $path -Config $config` to read the recording.
    It returns `Duration` in seconds, `Width`, `Height`, `VideoCodec` and the
    `AudioTracks` count.
-2. Call `New-ClipShare` before review. It mixes all audio tracks into one
-   AAC track. A single track stays separate. Silent video without an audio
-   track gets no new track. The MP4 index precedes the video data.
+2. Call `New-ClipShare` before review. It gives each audio track equal
+   weight in one AAC mix. This reduces the risk of clipping. A quiet
+   microphone still takes its share of the mix. Media encodes a single
+   track as AAC without mixing. Video without audio gets no new track.
+   The MP4 index precedes the video data.
 3. After Post, call `New-ClipTrim`. For a manual cut, call it directly.
    The caller controls approval and removes a dropped share.
    Media keeps the source and all previous outputs.
@@ -64,6 +66,8 @@ $share, $trim
 Both commands return one hashtable with `Path`, `Duration` in seconds and
 `Size` in bytes. Use absolute paths and numeric times from the start of
 the recording. Use the game and save time from the recording register.
+Keep `SavedAt` as an ISO timestamp with its original offset or as a
+`DateTimeOffset`. A local `DateTime` can lose the original time zone.
 
 ## Configuration
 
@@ -117,11 +121,19 @@ the extension. It never advances the minute.
    `-ReservedPaths`. The command returns `Path` without creating a file.
 2. Save the path before the write. Pass it to the writer as `-OutputPath`.
    A unique staging name in the same directory also works.
-   Each writer decodes the temporary output before it moves the file.
+   To save a digest before the move, pass a trusted `-BeforePublish`
+   script block. Each writer calls it once after the temporary output
+   passes the decode and format tests. It receives the absolute temporary
+   path as its only argument. Read the file without changing it.
+   Save the digest and the intended destination. To abort, throw an error.
+   Media ignores the return value and never replaces an existing file.
+   A power loss can leave a `.clip-<guid>.partial` file in that directory.
+   Never use a partial file as a completed clip.
 3. On restart, compare the saved digest and call `Test-ClipOutput` with
    `-Path`, `-ExpectedDuration`, `-Config` and the same `-Kind`.
    Use `End - Start` for the expected duration.
-   The result is a Boolean. A duration match alone cannot identify the clip.
+   The result is a Boolean. If the digest is missing or differs, reject the file.
+   A duration match alone cannot identify the clip.
 
 A keyframe is a picture that starts a decoding sequence.
 Media compares the first copied packet with the source keyframe.

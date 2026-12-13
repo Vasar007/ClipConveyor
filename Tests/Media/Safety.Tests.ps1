@@ -6,21 +6,143 @@ $moduleRoot = Join-Path $PSScriptRoot '../../Sources/Media'
 $module = Import-Module (Join-Path $moduleRoot 'Media.psm1') -Force -PassThru
 
 function Assert-Rejection {
-    param([string] $Command, [hashtable] $Parameters, [string] $Reason)
+    param([string] $Command, [hashtable] $Parameters, [string] $Reason, [switch] $FailAfterWrite)
 
     $failure = & pwsh -NoLogo -NoProfile -NonInteractive -Command {
-        param($modulePath, $name, $call)
+        param($modulePath, $name, $call, $failAfterWrite)
         $ErrorActionPreference = 'Stop'
-        Import-Module $modulePath
+        $mediaModule = Import-Module $modulePath -PassThru
+        if ($failAfterWrite) {
+            $call.BeforePublish = { throw 'The callback ran before validation.' }
+            & $mediaModule {
+                function script:Read-CheckedOutput {
+                    if (-not [IO.File]::Exists($args[0])) { throw 'No temporary file to test.' }
+                    throw [IO.InvalidDataException]::new('Forced failure after the write.')
+                }
+            }
+        }
         & $name @call
-    } -Args $module.Path, $Command, $Parameters 2>&1
+    } -Args $module.Path, $Command, $Parameters, $FailAfterWrite.IsPresent 2>&1
     if ($LASTEXITCODE -eq 0 -or "$failure" -notlike "*$Reason*") {
         throw "$Command must fail with '$Reason'. Got $failure"
     }
 }
 
+function Assert-WriterGuard {
+    param([DirectoryInfo] $Folder)
+
+    $guardWriter = @'
+$mediaModule = Import-Module -Name ([Console]::ReadLine()) -PassThru
+$work = [Console]::ReadLine()
+& $mediaModule {
+    function script:Read-MediaInfo {
+        [IO.File]::WriteAllText($args[1].Marker, 'Unexpected probe')
+        exit 42
+    }
+}
+$config = @{ Setup = @{ Paths = @{ Work = $work } }; Marker = Join-Path $work 'probe.txt' }
+$inputRaw = @{ Path = Join-Path $work 'input.mp4'; Game = 'Test' }
+New-ClipShare -Raw $inputRaw -Candidate @{ Start = 0; End = 1 } -Config $config `
+    -OutputPath (Join-Path $work 'misplaced.mp4') -ErrorAction SilentlyContinue
+'@
+    $guardFailure = $module.Path, $folder.FullName | & pwsh -NoLogo -NoProfile -NonInteractive -Command $guardWriter 2>&1
+    if ($LASTEXITCODE -eq 0 -or [File]::Exists((Join-Path $folder.FullName 'probe.txt')) -or
+        "$guardFailure" -notlike '*output directory*') {
+        throw 'A caller bypassed the output directory guard.'
+    }
+}
+
+function Assert-DelayedVideo {
+    param([string] $Folder, [hashtable] $Config)
+
+    $path = Join-Path $Folder 'delayed.mp4'
+    & ffmpeg -nostdin -v error -n -f lavfi -i 'testsrc2=s=160x90:r=50:d=2' `
+        -f lavfi -i 'sine=r=48000:d=2' -vf 'setpts=PTS+1' -fps_mode:v passthrough `
+        -c:v libx264 -threads:v 2 -preset veryfast -bf 0 -g 25 -c:a aac -threads:a 1 -output_ts_offset 1 $path
+    if ($LASTEXITCODE -ne 0) { throw 'FFmpeg failed to offset the first video frame.' }
+    $timing = & ffprobe -v error -select_streams V:0 -show_entries stream=start_time:format=start_time -of json -i $path |
+        ConvertFrom-Json
+    $origin = [double] $timing.format.start_time
+    if ($LASTEXITCODE -ne 0 -or $origin -le 0 -or [double] $timing.streams[0].start_time -le $origin) {
+        throw 'The test needs a nonzero start time with audio before video.'
+    }
+
+    $cut = New-ClipTrim -Raw @{ Path = $path } -Candidate @{ Start = 0; End = 1 } -Config $Config
+    if (-not (Test-ClipOutput $cut.Path 1 $Config -Kind Trim)) {
+        throw 'The first picture must remain available for a cut from zero.'
+    }
+}
+
+function Assert-UnevenTiming {
+    param([string] $Folder, [hashtable] $Config)
+
+    $path = Join-Path $Folder 'uneven.mp4'
+    $timing = "settb=1/1000,setpts='PTS+if(eq(mod(N,10),2),28,0)'"
+    & ffmpeg -nostdin -v error -n -f lavfi -i 'testsrc2=s=160x90:r=30:d=3' `
+        -vf $timing -fps_mode:v vfr -enc_time_base:v 1:1000 -c:v libx264 -preset veryfast -threads:v 2 -g 12 $path
+    if ($LASTEXITCODE -ne 0) { throw 'FFmpeg failed to generate uneven frame times.' }
+    $cut = New-ClipTrim -Raw @{ Path = $path } -Candidate @{ Start = 0; End = 2 } -Config $Config
+    if (-not (Test-ClipOutput $cut.Path 2 $Config -Kind Trim)) {
+        throw 'Recovery rejected valid frames with distinct timestamps.'
+    }
+}
+
+function Assert-PublishStep {
+    param([string] $Command, [string] $Directory, [hashtable] $Parameters)
+
+    foreach ($scenario in 'Success', 'Abort', 'Conflict') {
+        $target = Join-Path $Directory "$Command-$scenario.mp4"
+        $trace = "$target.digest"
+        $request = @{ Target = $target; Trace = $trace; Mode = $scenario }
+        $failure = & pwsh -NoLogo -NoProfile -NonInteractive -Command {
+            param($modulePath, $name, $call, $request)
+            $ErrorActionPreference = 'Stop'
+            Import-Module $modulePath
+            $callback = {
+                param($file)
+                if (-not [IO.Path]::IsPathFullyQualified($file) -or [IO.File]::Exists($request.Target)) {
+                    throw 'The callback needs an absolute path before the move.'
+                }
+                [IO.File]::AppendAllText($request.Trace, (Get-FileHash -LiteralPath $file).Hash)
+                if ($request.Mode -eq 'Abort') { throw 'Could not save intent.' }
+                if ($request.Mode -eq 'Conflict') { [IO.File]::WriteAllText($request.Target, 'another writer') }
+                'Ignore callback output'
+            }.GetNewClosure()
+            $result = & $name @call -OutputPath $request.Target -BeforePublish $callback
+            if ($result -isnot [hashtable] -or $result.Path -cne $request.Target) { throw 'Unexpected result.' }
+        } -Args $module.Path, $Command, $Parameters, $request 2>&1
+        $status = $LASTEXITCODE
+        if (-not [File]::Exists($trace) -or [File]::ReadAllText($trace) -notmatch '^[0-9A-F]{64}$') {
+            throw "$Command must call BeforePublish exactly once. Got $failure"
+        }
+        if ($scenario -eq 'Success' -and ($status -ne 0 -or
+            (Get-FileHash -LiteralPath $target).Hash -ne [File]::ReadAllText($trace))) {
+            throw "$Command did not publish the file that the callback read. Got $failure"
+        }
+        if ($scenario -eq 'Abort' -and ($status -eq 0 -or [File]::Exists($target) -or
+            "$failure" -notlike '*Could not save intent*')) {
+            throw "$Command ignored a callback failure."
+        }
+        if ($scenario -eq 'Conflict' -and ($status -eq 0 -or [File]::ReadAllText($target) -cne 'another writer')) {
+            throw "$Command replaced a competing file."
+        }
+    }
+}
+
+# A script block passed to pwsh adds error handling that can mask a caller's preference.
+$guardCommand = @'
+Import-Module -Name ([Console]::ReadLine())
+$cfg = @{ Setup = @{ Paths = @{ Work = [IO.Path]::GetTempPath() } }; Media = @{ ShareName = '../escape.mp4' } }
+Get-ClipOutputPath -Kind Share -Config $cfg -Raw @{Path='input.mp4'} -Candidate @{} -ErrorAction Ignore
+'@
+$failure = $module.Path | & pwsh -NoLogo -NoProfile -NonInteractive -Command $guardCommand 2>&1
+if ($LASTEXITCODE -eq 0 -or "$failure" -notlike '*simple MP4*') {
+    throw 'The caller disabled the file name guard.'
+}
+
 $folder = [Directory]::CreateTempSubdirectory('media-safety-')
 try {
+    Assert-WriterGuard $folder
     $source = Join-Path $folder.FullName 'source [1] & (test).mp4'
     & ffmpeg -nostdin -v error -n -f lavfi -i 'testsrc2=s=420x180:r=30:d=4' `
         -f lavfi -i 'sine=f=440:r=48000:d=4' -map 0:v -map 1:a -c:v libx264 -preset veryfast `
@@ -43,6 +165,13 @@ try {
     $chosen = (Get-ClipOutputPath -Kind share @call).Path
     $cutPath = (Get-ClipOutputPath -Kind Trim @call).Path
     $reserved = (Get-ClipOutputPath -Kind Share @call -ReservedPaths @($chosen)).Path
+    $aliasPath = [Path]::Combine($directory, '.', [Path]::GetFileName($chosen)).Replace('\', '/')
+    $pending = $candidate + @{ TrimPath = [Path]::Combine($folder.FullName, '.', [Path]::GetFileName($cutPath)) }
+    $held = Get-ClipOutputPath -Kind Trim -Raw $raw -Config $config -Candidate $pending
+    if ((Get-ClipOutputPath -Kind Share @call -ReservedPaths $aliasPath).Path -cne $reserved -or
+        $held.Path -cne (Join-Path $folder.FullName 'kept-source [1] & (test)_1.mp4')) {
+        throw 'A second spelling bypassed a path reservation.'
+    }
     if ($chosen -cne (Join-Path $directory 'review-0405_03_02_2001.mp4') -or
         $reserved -cne (Join-Path $directory 'review-0405_03_02_2001_1.mp4') -or
         $cutPath -cne (Join-Path $folder.FullName 'kept-source [1] & (test).mp4') -or [Path]::Exists($directory)) {
@@ -86,6 +215,17 @@ try {
         throw 'A restart must identify valid, missing and mistimed output files.'
     }
 
+    if ((Test-ClipOutput $chosen 1 $config -Kind Share) -or (Test-ClipOutput $cutPath 2 $config -Kind Trim)) {
+        throw 'Recovery accepted a file that runs too long.'
+    }
+    $media.Codec = 'hevc'
+    if (Test-ClipOutput $chosen 3 $config -Kind Share) { throw 'Recovery ignored the share codec.' }
+    $media.Codec = 'h264'
+    $media.MaxBytes = $share.Size
+    if (Test-ClipOutput $chosen 3 $config -Kind Share) { throw 'Recovery ignored the size limit.' }
+    $media.MaxBytes = 1000000
+
+    Assert-Rejection New-ClipTrim ($call + @{ OutputPath = $nextCut }) 'Forced failure after the write' -FailAfterWrite
     Assert-Rejection New-ClipShare ($call + @{ OutputPath = $chosen }) 'already exists'
     Assert-Rejection New-ClipTrim ($call + @{ OutputPath = $cutPath }) 'already exists'
     Assert-Rejection New-ClipTrim ($call + @{ OutputPath = $source }) 'already exists'
@@ -93,6 +233,10 @@ try {
     $media.ShareName = '../escape.mp4'
     Assert-Rejection Get-ClipOutputPath ($call + @{ Kind = 'Share' }) 'simple MP4'
     $media.ShareName = 'review-{time}.mp4'
+
+    $localTime = @{ Path = $source; SavedAt = [DateTime]::new(2001, 2, 3) }
+    $invalid = @{ Kind = 'Share'; Raw = $localTime; Candidate = $candidate; Config = $config }
+    Assert-Rejection Get-ClipOutputPath $invalid 'offset'
 
     $candidate.Start = 1.25
     Assert-Rejection New-ClipTrim $call 'No keyframe'
@@ -123,7 +267,15 @@ try {
     if ($header.Duration -ne $share.Duration -or (Test-ClipOutput $damaged 3 $config -Kind Share)) {
         throw 'The decoder must reject a truncated share even with a complete index.'
     }
-    'PASS Size retry, recovery, collisions, bad inputs, process failure and damaged video.'
+    Assert-DelayedVideo $folder.FullName $config
+    Assert-UnevenTiming $folder.FullName $config
+    Assert-PublishStep New-ClipShare $directory $call
+    Assert-PublishStep New-ClipTrim $folder.FullName $call
+    if ((Get-FileHash -LiteralPath $source).Hash -ne $original -or
+        (Get-ChildItem -LiteralPath $folder.FullName -Recurse -Force -Filter '*.partial')) {
+        throw 'Publication changed the input or left a temporary file.'
+    }
+    'PASS Size retry, recovery, collisions, failures, damaged video, timing and publication.'
 }
 finally {
     if ($folder.Parent.FullName -eq [Path]::TrimEndingDirectorySeparator([Path]::GetTempPath())) {

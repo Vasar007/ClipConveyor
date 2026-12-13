@@ -8,12 +8,14 @@ Import-Module (Join-Path $moduleRoot 'Media.psm1') -Force
 
 function New-TestRecording {
     [CmdletBinding(SupportsShouldProcess)]
-    param([string] $Path, [string] $Codec, [string] $Shape, [int] $Tracks, [string] $Sound)
+    param([string] $Path, [string] $Codec, [string] $Shape, [int] $Tracks, [string] $Sound, [string] $PixelAspect)
 
     if (-not $PSCmdlet.ShouldProcess('Temporary video', 'Generate test signals')) { return }
+    $pattern = "testsrc2=s=$($Shape):r=30:d=4"
+    if ($PixelAspect) { $pattern += ",setsar=$PixelAspect" }
     $options = @(
         '-nostdin', '-v', 'error', '-n', '-filter_complex_threads', '1'
-        '-f', 'lavfi', '-i', "testsrc2=s=$($Shape):r=30:d=4"
+        '-f', 'lavfi', '-i', $pattern
     )
     $maps = @('-map', '0:v')
     for ($i = 1; $i -le $Tracks; $i++) {
@@ -114,7 +116,7 @@ try {
         Setup = @{ Paths = @{ Work = $folder.FullName }; Tools = @{ FFmpeg = 'ffmpeg'; FFprobe = 'ffprobe' } }
         Media = $settings
     }
-    $settings.GameRules = '{"Center":{"Action":"Crop"},"Small":{"Action":"Scale","Width":224}}' |
+    $settings.GameRules = '{"Keys":{"Action":"Scale"},"Center":{"Action":"Crop"},"Small":{"Action":"Scale","Width":224}}' |
         ConvertFrom-Json -AsHashtable
     $candidate = @{ Start = 1.49; End = 3.5; Game = '../untrusted' }
     $shapes = @(
@@ -130,12 +132,13 @@ try {
         @{ Codec = 'hevc'; Source = '160x200'; Game = 'Small'; Share = '160x200'; Tracks = 1; Sound = 'Noise' }
         @{ Codec = 'h264'; Source = '240x180'; Game = 'Center'; Share = '240x180'; Tracks = 2; Sound = 'Silence' }
         @{ Codec = 'h264'; Source = '352x160'; Game = 'Small'; Share = '224x102'; Tracks = 3; Sound = 'Noise' }
+        @{ Codec = 'h264'; Source = '704x480'; Game = 'Center'; Share = '704x480'; Tracks = 0; PixelAspect = '40/33' }
     )
 
     $index = 0
     foreach ($case in $cases) {
         $path = Join-Path $folder.FullName "-test [a] & b ($index).mp4"
-        New-TestRecording $path $case.Codec $case.Source $case.Tracks $case.Sound
+        New-TestRecording $path $case.Codec $case.Source $case.Tracks $case.Sound $case.PixelAspect
         $original = (Get-FileHash -LiteralPath $path).Hash
         $raw = @{ Path = $path; Game = $case.Game; SavedAt = '2001-02-03T01:04:05+07:00' }
         $inputInfo = Get-ClipMediaInfo -Path $path -Config $config

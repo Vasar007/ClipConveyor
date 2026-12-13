@@ -1,8 +1,15 @@
+<#
+.SYNOPSIS
+Fetches a public clip, compares its SHA-256 digest and cuts five seconds of video.
+.PARAMETER CacheDirectory
+Choose an absolute cache path. The default is .samples/Media in the repository.
+#>
 #requires -Version 7.4
 param(
     [string] $CacheDirectory = [IO.Path]::GetFullPath('../../.samples/Media', $PSScriptRoot)
 )
 
+# An import or dot source must not start a download.
 if (-not $MyInvocation.InvocationName -or $MyInvocation.InvocationName -eq '.') {
     return
 }
