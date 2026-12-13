@@ -205,6 +205,25 @@ try {
         ($saved.Candidates.DropReason -join ',') -cne 'raw decision,raw decision') {
         throw 'The early decision must close both the sent and unsent candidates.'
     }
+    $call.Now = $call.Now.AddDays(1)
+    $options.ServiceWork = Join-Path $root 'Pages'
+    $paths.Work = Join-Path $root 'BatchPC'
+    $ids = foreach ($number in 1..21) {
+        $id = "$number".PadLeft(64, 'x')
+        $record = @{ Id = $id; Game = 'R' * 91; Duration = 334; Size = 12345678 }
+        $null = Request-ClipProcess @call -Raw $record -CostUsd 0.1
+        $id
+    }
+    $null = Invoke-ClipTelegramService @call
+    $pages = @((Get-ClipTelegramSandbox @call).Messages | Where-Object Kind -CEQ Batch)
+    foreach ($page in $pages) {
+        if ($page.Text.Length -gt 4096) { throw 'A daily approval page exceeded the Telegram limit.' }
+    }
+    foreach ($id in $ids) {
+        if ([regex]::Matches(($pages.Text -join ' '), $id).Count -ne 1) {
+            throw 'A long recording appeared twice or not at all.'
+        }
+    }
     'Review and approval tests passed.'
 }
 finally {

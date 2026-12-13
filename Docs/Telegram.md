@@ -115,9 +115,13 @@ $command = '/usr/bin/pwsh -NoLogo -NoProfile -NonInteractive ' +
 ```
 
 Use `Setup.Preset = Split` with `Setup.LocalTarget = Service` there.
-The PC uses `LocalTarget = PC`. The client sends one JSON object on
-standard input. The [receiver](../Sources/Telegram/Receive-ClipTelegram.ps1)
+The PC uses `LocalTarget = PC`. Both sides must use the same mode,
+bot and chat IDs. Each request starts with one UTF-8 JSON line of at
+most 1 MiB. Only a cache upload adds video bytes after that line.
+The [receiver](../Sources/Telegram/Receive-ClipTelegram.ps1)
 accepts only known operations. It never runs request text as code.
+It limits the upload to the declared size below 50 MB. The service
+compares the hash with the review before it saves the file.
 The service needs a work folder and bot access. It needs no media tools.
 
 ### First live trial
@@ -127,6 +131,7 @@ Run the PC, tap Take and run the PC again. Reply with a tag and tap Post.
 Run the service, then the PC. Leave the PC off for a posting slot.
 Make sure that the channel gets one clip with the tag and caption.
 Run the service again in that slot. It must send no second post.
+Include a silent MP4 in a live trial. Inspect the video receipt before use.
 
 ## Review a recording
 
@@ -144,16 +149,22 @@ Only the configured owner can act in the private chat.
 The service matches each tap to its message, button and item.
 A comment can arrive before or after a tap. It never replaces a caption.
 A pending or queued clip can receive a new caption before posting.
+Caption holds that clip until the owner replies to the prompt.
+Other approved clips can still post.
 
 The service asks about the recording after the last decision.
 For an early choice, reply `/raw` to a review video.
 Any early choice drops all remaining candidates with reason
 `raw decision`. The recording stays in place without a choice unless
-retention applies. `Recordings.RemovalEnabled` controls the Remove button.
+retention applies. The service offers and accepts Remove only with
+`Recordings.RemovalEnabled` set to the Boolean value `true`.
 
 The PC asks the service before retention. The service reads pending taps
 under the same lock as expiry. A Post, a recording choice or a mismatch
-blocks the move. Expired candidates have no training label.
+blocks the move. A late receipt cannot let Remove overtake an earlier Post.
+After a crash, the same expiry request can reuse its receipt.
+Expired candidates have no training label. Dropped candidates can
+still receive a reason or comment after retention.
 The Recordings module owns the file moves and the retention period.
 
 ## Configure posts
@@ -172,7 +183,9 @@ See the [defaults](../Sources/Telegram/Defaults.json) for all keys.
 | `StockBytes` | 5000000000 | Limit the bytes in the cache. |
 | `QueueOrder` | `NewFirst` | Prefer new recordings over older batches. |
 | `MaxTags` | 5 | Limit tags in the post. |
-| `RequestTimeoutSeconds` | 90 | Bound HTTP and SSH requests. |
+| `RequestTimeoutSeconds` | 90 | Bound HTTP and SSH control requests. |
+| `StockTimeoutSeconds` | 600 | Bound a video transfer to the service. |
+| `LockTimeoutSeconds` | 10 | Wait for another state writer. |
 
 The service posts at most once in a slot. After a gap, it uses only the
 latest slot. The repeated hour at a clock change uses one slot.
@@ -217,6 +230,8 @@ Keep the state under `Setup.Paths.Work/Telegram` private.
 It contains decisions, labels and delivery receipts.
 Do not reset it to retry a send. A reset can repeat a post.
 For a definite rate limit, the next run respects the server wait time.
+If setup fails before the request starts, fix the configuration and retry.
+Only a request that can reach Telegram needs a delivery decision.
 
 A timeout can occur after Telegram accepts a message.
 The sending host records an uncertain send before the network call.

@@ -1,5 +1,5 @@
 #requires -Version 7.4
-param([string] $Probe)
+param([string] $Probe, [ValidatePattern('^clip-transport-[a-zA-Z0-9._-]+$')] [string] $Folder)
 . (Join-Path $PSScriptRoot 'Samples.ps1')
 . (Join-Path $source 'Transport/Clients.ps1')
 
@@ -14,6 +14,11 @@ public class TelegramDouble : HttpMessageHandler
 {
     public static string Reply, Body, Method, Type;
     public static int Code = 200, Calls;
+    public static async Task ReleaseLock(IDisposable held)
+    {
+        await Task.Delay(400).ConfigureAwait(false);
+        held.Dispose();
+    }
     protected override async Task<HttpResponseMessage> SendAsync(
         HttpRequestMessage request, CancellationToken cancellation)
     {
@@ -45,8 +50,21 @@ function Get-ClipBotToken {
 
 $client = @{
     Sample = 'local-sentinel'
-    Telegram = @{ Mode = 'Live'; RequestTimeoutSeconds = 15; SshTarget = 'sample-alias' }
+    Telegram = @{ Mode = 'Live'; RequestTimeoutSeconds = 15; StockTimeoutSeconds = 30; SshTarget = 'sample-alias' }
     Setup = @{ Tools = @{ Ssh = 'unused' } }
+}
+$module = Get-Module Telegram
+$liveQuestion = {
+    param($settings, $name)
+    function Get-ClipBotHandler { [TelegramDouble]::new() }
+    function Get-ClipBotToken {
+        param($Config)
+        if ($Config.NoToken) { throw 'Simulated missing credential.' }
+        $secret = [Security.SecureString]::new()
+        foreach ($letter in $Config.Sample.ToCharArray()) { $secret.AppendChar($letter) }
+        return $secret
+    }
+    Request-ClipFolder -Config $settings -Folder $name
 }
 if ($Probe) {
     switch ($Probe) {
@@ -64,15 +82,46 @@ if ($Probe) {
             [TelegramDouble]::Reply = '{"ok":false,"error_code":400}'
             Invoke-ClipBotApi $client sendVideo @{ video = 'sample' }
         }
+        Echo {
+            [TelegramDouble]::Reply = '{"ok":true,"result":{"message_id":19,"text":"local-sentinel"}}'
+            Invoke-ClipBotApi $client sendMessage @{ text = 'sample' }
+        }
+        { $_ -in 'Preflight','WrongChat' } {
+            $client.Setup.Preset = 'PCOnly'
+            $client.Setup.Paths = @{ Work = Join-Path ([IO.Path]::GetTempPath()) $Folder }
+            $client.Telegram.OwnerId = 42
+            $client.Telegram.ChannelId = -21
+            $client.NoToken = $Probe -eq 'Preflight'
+            [TelegramDouble]::Reply = '{"ok":true,"result":{"message_id":22,"chat":{"id":43}}}'
+            try { & $module $liveQuestion $client $Probe }
+            finally {
+                if ($client.NoToken -and [TelegramDouble]::Calls) { throw 'An unauthenticated request ran.' }
+            }
+        }
+        ExtraBytes {
+            $frame = '{"Operation":"Sync","Data":{}}' + [char]10 + 'extra'
+            $stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($frame))
+            try { Read-ClipServiceRequest -Stream $stream }
+            finally { $stream.Dispose() }
+        }
+        InlineVideo {
+            $frame = '{"Operation":"Stock","Data":{"Size":1,"Content":"x"}}' + [char]10
+            $stream = [IO.MemoryStream]::new([Text.Encoding]::UTF8.GetBytes($frame))
+            try { Read-ClipServiceRequest -Stream $stream }
+            finally { $stream.Dispose() }
+        }
     }
     return
 }
 
-foreach ($case in 'Alias', 'Duplicate', 'Network', 'Uncertain') {
+foreach ($case in 'Alias', 'Duplicate', 'Network', 'Uncertain', 'Echo', 'ExtraBytes', 'InlineVideo') {
     $expected = switch ($case) {
         Alias { 'Invalid SSH target' }
         Duplicate { 'Could not read the JSON object' }
-        default { 'Could not determine the result' }
+        Network { 'Network' }
+        ExtraBytes { 'Unexpected bytes' }
+        InlineVideo { 'Invalid request header' }
+        default { 'Protocol' }
     }
     $errorText = & pwsh -NoLogo -NoProfile -File $PSCommandPath -Probe $case 2>&1
     if (!$LASTEXITCODE -or ($errorText -join '') -notmatch $expected -or ($errorText -join '') -match $client.Sample) {
@@ -82,7 +131,6 @@ foreach ($case in 'Alias', 'Duplicate', 'Network', 'Uncertain') {
 
 $root = [IO.Directory]::CreateTempSubdirectory('clip-transport-')
 try {
-    $module = Get-Module Telegram
     if (!$module.ExportedFunctions.ContainsKey('Find-ClipTelegramChat')) { throw 'Missing discovery command.' }
     $client.Setup.Preset = 'Split'
     $client.Setup.LocalTarget = 'Service'
@@ -150,6 +198,28 @@ try {
         throw 'A generic failure triggered an upload or exposed the credential.'
     }
 
+    $client.Setup.Preset = 'PCOnly'
+    $client.Telegram.OwnerId = 42
+    $client.Telegram.ChannelId = -21
+    foreach ($case in 'Preflight','WrongChat') {
+        $errors = & pwsh -NoLogo -NoProfile -File $PSCommandPath -Probe $case -Folder $root.Name 2>&1
+        $exitCode = $LASTEXITCODE
+        $pending = (Get-ClipTelegramPending -Config $client -Role PC).Pending
+        if (!$exitCode -or ($errors -join '') -match $client.Sample) { throw 'Unsafe delivery failure.' }
+        if ($case -eq 'Preflight') {
+            if ($pending.Count -or ($errors -join '') -notmatch 'did not start') {
+                throw 'A local setup failure created an uncertain delivery.'
+            }
+            [TelegramDouble]::Code = 200
+            [TelegramDouble]::Reply = '{"ok":true,"result":{"message_id":21,"chat":{"id":42}}}'
+            $sent = & $module $liveQuestion $client $case
+            if ($sent.MessageId -ne 21 -or $sent.Status -ne 'Sent') { throw 'Preflight retry failed.' }
+        }
+        elseif ($pending.Count -ne 1 -or $pending[0].Subject -ne 'WRONGCHAT') {
+            throw 'The client trusted a response for another chat.'
+        }
+    }
+
     $startInfo = Get-ClipSshStartInfo $client
     if ($startInfo.UseShellExecute -or !$startInfo.CreateNoWindow -or
         ($startInfo.ArgumentList -join ' ') -cne ('-T -a -x -oBatchMode=yes -oStrictHostKeyChecking=yes ' +
@@ -180,7 +250,7 @@ try {
     }
     $client.Setup.Tools.Ssh = (Get-Command pwsh -CommandType Application | Select-Object -First 1).Source
     $service = Get-Module Telegram
-    $route = & $service { Get-TgKey '1/-1' }
+    $route = & $service { param($cfg) (Get-TgContext $cfg PC ([DateTimeOffset]::UtcNow)).Route } $settings
     $request = @{ Version = 1; Route = $route; Operation = 'Prepare'; Data = @{ Kind = 'Folder'; Folder = 'Лига $(exit)' } }
     $reply = Invoke-ClipSshExchange $client $request
     if ($reply.Decision -cne 'Pending') { throw 'The receiver did not register the folder.' }
@@ -190,6 +260,39 @@ try {
     if ($reply.Status -cne 'Synced' -or $reply.Folders[0].Folder -cne 'Лига $(exit)') {
         throw 'The receiver did not preserve literal data.'
     }
+
+    $raw = Initialize-TestRaw $settings binary
+    $bytes = [byte[]]::new(1MB + 42)
+    [Random]::new(9).NextBytes($bytes)
+    $bytes[0] = 10
+    [IO.File]::WriteAllBytes($raw.Candidates[0].SharePath, $bytes)
+    $null = Send-ClipReview -Config $settings -Raw $raw -Candidate $raw.Candidates[0]
+    Add-TestTap $settings (Get-TestMessage $settings Review) Post
+    $null = Invoke-ClipTelegramService -Config $settings
+    $request.Operation = 'Queue'
+    $request.Data = @{ RawId = $raw.Id; Id = $raw.Candidates[0].Id }
+    if (!(Invoke-ClipSshExchange $client $request).WantsFile) { throw 'The receiver refused the approved clip.' }
+    $request.Operation = 'Stock'
+    $request.Data.Content = $bytes
+    if (!(Invoke-ClipSshExchange $client $request).Stocked) { throw 'The receiver dropped binary input.' }
+    $stock = Get-ChildItem -LiteralPath (Join-Path $settings.Telegram.ServiceWork 'Telegram/Sandbox/Service/Stock')
+    if ((Get-FileHash -LiteralPath $stock.FullName).Hash -cne
+        (Get-FileHash -LiteralPath $raw.Candidates[0].SharePath).Hash) { throw 'The receiver changed the bytes.' }
+
+    $settings.Setup.Preset = 'PCOnly'
+    $settings | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $settingsPath
+    $header = '{"Version":1,"Operation":"Sync","Route":"' + $route + '","Data":{}}'
+    $invalid = $header | & pwsh -NoLogo -NoProfile -NonInteractive -File $receiver -ConfigPath $settingsPath 2>&1
+    if (!$LASTEXITCODE -or ($invalid -join '') -notmatch 'Configuration') {
+        throw 'A PC accepted a remote request.'
+    }
+
+    $lockPath = Join-Path $settings.Telegram.ServiceWork 'Telegram/Sandbox/Service/state.lock'
+    $held = [IO.File]::Open($lockPath, 'Open', 'ReadWrite', 'None')
+    $release = [TelegramDouble]::ReleaseLock($held)
+    $snapshot = Sync-ClipTelegram -Config $settings
+    $release.GetAwaiter().GetResult() | Out-Null
+    if ($snapshot.Status -ne 'Synced') { throw 'A short overlap stopped the PC.' }
     'HTTP and receiver tests passed.'
 }
 finally {

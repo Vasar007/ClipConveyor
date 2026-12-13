@@ -56,10 +56,13 @@ function Invoke-TgReply {
     if ($Card.Kind -notin 'Review','Reason','Caption' -or $Card.Answered) { return }
     $raw = Get-TgRaw $Service $Card.RawId
     $clip = Get-TgCandidate $raw $Card.Id
-    if ($raw.Expired) { return }
+    if ($clip.Decision -eq 'Expired') { return }
     switch ($Card.Kind) {
         Review {
-            if ($Text -ceq '/raw') { $raw.Prompt = $true; return }
+            if ($Text -ceq '/raw') {
+                if (!$raw.Expired) { $raw.Prompt = $true }
+                return
+            }
             $parsed = ConvertFrom-ClipComment $Text
             if ($parsed.Comment) { $clip.Comments += $parsed.Comment }
             foreach ($tag in $parsed.Tags) {
@@ -74,8 +77,8 @@ function Invoke-TgReply {
             if ($clip.CaptionKey -ceq $Card.Key -and (Test-TgCaptionOpen $Service $clip)) {
                 $clip.Caption = $Text
                 $clip.CaptionKey = $null
+                $Card.Answered = $true
             }
-            $Card.Answered = $true
         }
     }
 }
@@ -127,7 +130,8 @@ function Invoke-TgTap {
         Raw {
             $raw = Get-TgRaw $Service $Card.RawId
             if ($raw.RawDecision -or $raw.Expired) { return }
-            if ($action -eq 'Remove' -and $Service.Config.Recordings.RemovalEnabled -eq $false) { return }
+            if ($action -eq 'Remove' -and ($Service.Config.Recordings.RemovalEnabled -isnot [bool] -or
+                !$Service.Config.Recordings.RemovalEnabled)) { return }
             $raw.RawDecision = $action
             foreach ($clip in $raw.Candidates) {
                 if ($clip.Decision -eq 'Pending') {
@@ -152,7 +156,12 @@ function Invoke-TgTap {
 }
 
 function Invoke-TgInput {
-    param([IDictionary] $Service, [IDictionary] $Item)
+    param([IDictionary] $Service, [IDictionary] $Item, [IDictionary] $Waiting)
+    if ($Item.Key) {
+        $question = $Service.State.Messages[$Item.Key]
+        if (!$question -or $Item.Action -cnotin $question.Actions) { return $true }
+        if ($question.RawId -and $Waiting.Contains($question.RawId)) { return $false }
+    }
     $awaiting = $false
     foreach ($card in $Service.State.Messages.Values) {
         if ($card.Kind -eq 'Post') { continue }
@@ -169,6 +178,7 @@ function Invoke-TgInput {
         return $true
     }
     # The PC can still be saving the receipt for a tap that just arrived.
+    if ($awaiting -and $Item.Key -and $question.RawId) { $Waiting[$question.RawId] = $true }
     return !$awaiting
 }
 
@@ -183,15 +193,16 @@ function Receive-TgUpdate {
     $reply = Invoke-TgApi $Service getUpdates $body
     if (!$reply.ok -or $reply.result -isnot [array]) { throw 'Telegram polling failed.' }
     $held = @()
+    $waiting = @{}
     foreach ($pending in $state.Deferred) {
-        if (!(Invoke-TgInput $Service $pending)) { $held += $pending }
+        if (!(Invoke-TgInput $Service $pending $waiting)) { $held += $pending }
     }
     $answers = @()
     foreach ($update in $reply.result) {
         if ($update.update_id -isnot [long] -or $update.update_id -lt $state.Offset) { continue }
         $state.LastUpdateAt = $Service.At
         $item = ConvertFrom-TgUpdate $Service $update
-        if ($item -and !(Invoke-TgInput $Service $item)) { $held += $item }
+        if ($item -and !(Invoke-TgInput $Service $item $waiting)) { $held += $item }
         if ($update.callback_query.id) { $answers += $update.callback_query.id }
         $state.Offset = [long]$update.update_id + 1
     }
@@ -210,17 +221,25 @@ function Close-TgRaw {
     param([IDictionary] $Service, [IDictionary] $Data)
     $raw = Get-TgRaw $Service $Data.RawId
     $conflict = @{ Status = 'Conflict'; Candidates = $raw.Candidates }
-    if ($raw.Expired) { return @{ Status = 'Expired'; Candidates = $raw.Candidates } }
-    if (!$raw.Candidates.Count -or $Data.Candidates.Count -ne $raw.Candidates.Count) { return $conflict }
+    if ($Data.RawDecision -or $raw.RawDecision -or !$raw.Candidates.Count -or
+        $Data.Candidates -isnot [array] -or $Data.Candidates.Count -ne $raw.Candidates.Count) { return $conflict }
 
     # Drain pending taps on the service under the same lock as the expiry.
-    if (!(Receive-TgUpdate $Service) -or $raw.RawDecision) { return $conflict }
-    foreach ($clip in $raw.Candidates) {
-        $local = Get-TgCandidate $Data $clip.Id
-        if (!$clip.MessageId -or $clip.Decision -eq 'Post' -or $local.Decision -cne $clip.Decision) {
-            return $conflict
-        }
+    if (!$raw.Expired -and (!(Receive-TgUpdate $Service) -or $raw.RawDecision)) { return $conflict }
+    $prompt = $Service.State.Messages[(Get-TgKey "Raw/$($raw.Id)")]
+    if ($prompt.Status -eq 'Uncertain') { return $conflict }
+    foreach ($tap in $Service.State.Deferred) {
+        if ($tap.Key -and $Service.State.Messages[$tap.Key].RawId -ceq $raw.Id) { return $conflict }
     }
+    foreach ($clip in $raw.Candidates) {
+        $matchesById = @($Data.Candidates | Where-Object { $_.Id -is [string] -and $_.Id -ceq $clip.Id })
+        if ($matchesById.Count -ne 1 -or !$clip.MessageId -or $clip.Decision -eq 'Post') { return $conflict }
+        $local = $matchesById[0].Decision
+        if ($local -isnot [string]) { return $conflict }
+        if ($raw.Expired -and $clip.Decision -eq 'Expired' -and $local -eq 'Pending') { continue }
+        if ($local -cne $clip.Decision) { return $conflict }
+    }
+    if ($raw.Expired) { return @{ Status = 'Expired'; Candidates = $raw.Candidates } }
     foreach ($clip in $raw.Candidates) {
         if ($clip.Decision -eq 'Pending') {
             $clip.Decision = 'Expired'

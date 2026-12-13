@@ -5,7 +5,7 @@ function Invoke-TgExchange {
     param([IDictionary] $Pc, [string] $Operation, [IDictionary] $Data = @{})
     $request = @{
         Version = 1
-        Route = Get-TgKey "$($Pc.Owner)/$($Pc.Channel)"
+        Route = $Pc.Route
         Operation = $Operation
         Data = $Data
     }
@@ -40,6 +40,7 @@ function Sync-ClipTelegram {
         [Parameter(Mandatory)] [IDictionary] $Config,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     Invoke-TgLocked (Get-TgContext $Config PC $Now) {
         param($pc)
         foreach ($card in $pc.State.Messages.Values) {
@@ -55,9 +56,18 @@ function Sync-ClipTelegram {
 
 function Send-TgQuestion {
     param([IDictionary] $Pc, [IDictionary] $Data, [string] $Text, [string] $Path)
+    $subject = switch ($Data.Kind) {
+        Folder { $Data.Folder.ToUpperInvariant() }
+        Long { $Data.Id }
+        Review { "$($Data.Raw.Id)/$($Data.Id)" }
+    }
+    $card = Get-TgMessage $Pc $Data.Kind $subject
+    # Bind an earlier send before a retry can change the terms on the service.
+    if ($card.Status -eq 'Uncertain') { throw 'Resolve the unknown Telegram send before retrying.' }
+    if ($card.Status -eq 'Sent') { Sync-TgReceipt $Pc $card }
     $reply = Invoke-TgExchange $Pc Prepare $Data
     if ($reply.Status -eq 'Ready') {
-        $card = Get-TgMessage $Pc $Data.Kind $reply.Subject
+        if ($reply.Subject -cne $card.Subject -or $card.Status -eq 'Sent') { throw 'Question receipt mismatch.' }
         Send-TgMessage $Pc $card $Text -UploadPath $Path
         Sync-TgReceipt $Pc $card
         $reply.Status = $card.Status
@@ -74,6 +84,7 @@ function Request-ClipFolder {
         [Parameter(Mandatory)] [string] $Folder,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     if (!(Test-TgName $Folder)) { throw 'Provide one safe folder name.' }
     Invoke-TgLocked (Get-TgContext $Config PC $Now) {
         param($pc)
@@ -90,6 +101,7 @@ function Request-ClipProcess {
         [Parameter(Mandatory)] [double] $CostUsd,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     Assert-TgId $Raw.Id
     $duration = [double]$Raw.Duration
     if (![double]::IsFinite($duration) -or $duration -le 0 -or $Config.Telegram.LongSeconds -le 0) {
@@ -139,6 +151,7 @@ function Send-ClipReview {
         [Parameter(Mandatory)] [IDictionary] $Candidate,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     $clip = Get-TgCandidate $Raw $Candidate.Id
     if ($clip.SharePath -cne $Candidate.SharePath) { throw 'The review file does not match the candidate.' }
     $path = $clip.SharePath
@@ -165,6 +178,7 @@ function Request-ClipRawDecision {
         [Parameter(Mandatory)] [IDictionary] $Raw,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     $pc = Get-TgContext $Config PC $Now
     Invoke-TgExchange $pc Prompt (Get-TgRawData $Raw)
 }
@@ -177,6 +191,7 @@ function Add-ClipPost {
         [Parameter(Mandatory)] [IDictionary] $Candidate,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     if ($Candidate.Decision -cne 'Post') { throw 'Only an approved clip can enter the queue.' }
     Assert-TgFile $Candidate.TrimPath $Config.Setup.Paths.Library
     Assert-TgFile $Candidate.SharePath (Join-Path $Config.Setup.Paths.Work 'Media')
@@ -188,7 +203,7 @@ function Add-ClipPost {
     $reply = Invoke-TgExchange $pc Queue $data
     if ($reply.WantsFile) {
         if ([FileInfo]::new($Candidate.SharePath).Length -ne $reply.Size) { throw 'The share size changed.' }
-        $data.Content = [Convert]::ToBase64String([File]::ReadAllBytes($Candidate.SharePath))
+        $data.Content = [File]::ReadAllBytes($Candidate.SharePath)
         $reply = Invoke-TgExchange $pc Stock $data
     }
     return $reply
@@ -201,7 +216,8 @@ function Close-ClipReview {
         [Parameter(Mandatory)] [IDictionary] $Raw,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     $pc = Get-TgContext $Config PC $Now
     $items = foreach ($clip in $Raw.Candidates) { @{ Id = $clip.Id; Decision = $clip.Decision } }
-    Invoke-TgExchange $pc Expire @{ RawId = $Raw.Id; Candidates = @($items) }
+    Invoke-TgExchange $pc Expire @{ RawId = $Raw.Id; RawDecision = $Raw.RawDecision; Candidates = @($items) }
 }

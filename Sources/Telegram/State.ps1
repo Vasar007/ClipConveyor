@@ -91,6 +91,7 @@ function Get-TgContext {
         Now = $Now
         At = $Now.ToUniversalTime().ToString('o')
         Scope = Get-TgKey "$mode/$Role/$owner/$channel"
+        Route = Get-TgKey "$mode/$owner/$channel"
     }
 }
 
@@ -108,16 +109,33 @@ function Save-TgState {
     [File]::Move($temporary, $Context.File, $true)
 }
 
+function Open-TgLock {
+    param([string] $Folder, [double] $TimeoutSeconds)
+    if (![double]::IsFinite($TimeoutSeconds) -or $TimeoutSeconds -lt 0) { throw 'Invalid state lock timeout.' }
+    $path = [Path]::Combine($Folder, 'state.lock')
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        try { return [File]::Open($path, 'OpenOrCreate', 'ReadWrite', 'None') }
+        catch [IOException] {
+            if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+                throw 'Could not lock Telegram state. Retry later.'
+            }
+            [Threading.Thread]::Sleep(50)
+        }
+    }
+}
+
 function Invoke-TgLocked {
     param([IDictionary] $Context, [scriptblock] $Operation)
-    $lock = [File]::Open([Path]::Combine($Context.Directory, 'state.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $lock = Open-TgLock $Context.Directory $Context.Options.LockTimeoutSeconds
     try {
         if ([File]::Exists($Context.File)) {
             if ([File]::GetAttributes($Context.File) -band [FileAttributes]::ReparsePoint) {
                 throw 'The state file is a link.'
             }
             $Context.State = ConvertFrom-ClipWireJson -Json ([File]::ReadAllText($Context.File))
-            if ($Context.State.Scope -cne $Context.Scope -or $Context.State.Version -ne 1 -or
+            if ($Context.State.Scope -isnot [string] -or $Context.State.Scope -cne $Context.Scope -or
+                $Context.State.Version -isnot [long] -or $Context.State.Version -ne 1 -or
                 $Context.State.Messages -isnot [IDictionary]) {
                 throw 'The Telegram state does not match this host and chat.'
             }

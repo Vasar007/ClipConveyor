@@ -40,6 +40,13 @@ try {
             @{ update_id = 301L; callback_query = @{
                 id = 'a'; from = @{ id = 1L }; message = $target; data = $button.Replace('.Post', '.Remove')
             } }
+            @{ update_id = 302L; callback_query = @{
+                id = 'bot'; from = @{ id = 1L; is_bot = $true }; message = $target; data = $button
+            } }
+            @{ update_id = 303L; callback_query = @{
+                id = 'group'; from = @{ id = 1L }; data = $button
+                message = @{ message_id = $target.message_id; chat = @{ id = 1L; type = 'group' } }
+            } }
         )
         Offset = 0
     }
@@ -53,7 +60,7 @@ try {
     $null = Invoke-ClipTelegramService @call
     $null = Invoke-ClipTelegramService @call
     $saved = (Sync-ClipTelegram @call).Raws[0].Candidates[0]
-    if ($wire.Offset -ne 302 -or ($saved.Comments -join ',') -cne 'First' -or $saved.Decision -ne 'Pending') {
+    if ($wire.Offset -ne 304 -or ($saved.Comments -join ',') -cne 'First' -or $saved.Decision -ne 'Pending') {
         throw 'A repeated update duplicated a label or changed the decision.'
     }
 
@@ -76,6 +83,36 @@ try {
     $saved = (Sync-ClipTelegram @call).Raws[0].Candidates[0]
     if (($saved.Comments -join ',') -cne 'First,Second') {
         throw 'A sandbox restart delivered an old reply twice.'
+    }
+    $config = Get-TestConfig (Join-Path $root 'Order')
+    $call.Config = $config
+    $pair = Initialize-TestRaw $config pair
+    $pair.Candidates += (Initialize-TestRaw $config pending).Candidates[0]
+    $receipt = Send-ClipReview @call -Raw $pair -Candidate $pair.Candidates[0]
+    $null = Add-ClipTelegramUpdate @call -MessageId $receipt.MessageId -Text '/raw'
+    $null = Invoke-ClipTelegramService @call
+    $prompt = Get-TestMessage $config Raw
+    $config.Telegram.Responder = {
+        param($method, $body)
+        if ($method -eq 'sendVideo') {
+            $data = ($body.reply_markup.inline_keyboard[0] | Where-Object text -EQ Post).callback_data
+            $null = Add-ClipTelegramUpdate @call -MessageId 31 -Data $data
+            Add-TestTap $config $prompt 'Remove raw'
+            $null = Invoke-ClipTelegramService @call
+            return @{ ok = $true; result = @{
+                chat = @{ id = 1L }; message_id = 31L; video = @{ file_id = 'accepted' }
+            } }
+        }
+    }.GetNewClosure()
+    $null = Send-ClipReview @call -Raw $pair -Candidate $pair.Candidates[1]
+    $before = Sync-ClipTelegram @call
+    if ($before.Raws[0].RawDecision -or $before.Events.Count) { throw 'Remove overtook a waiting Post.' }
+    $null = Invoke-ClipTelegramService @call
+    $after = Sync-ClipTelegram @call
+    if ($after.Raws[0].RawDecision -cne 'Remove' -or
+        ($after.Raws[0].Candidates.Decision -join ',') -cne 'Drop,Post' -or
+        ($after.Events.Kind -join ',') -cne 'Post,Remove') {
+        throw 'Delayed receipts lost the order of the recording decisions.'
     }
     'Early delivery and replay tests passed.'
 }

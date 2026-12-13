@@ -6,7 +6,7 @@ function Send-TgPrompt {
         if ($card.Kind -notin 'Caption','Reason' -or $card.Status -ne 'Ready') { continue }
         $raw = Get-TgRaw $Service $card.RawId
         $clip = Get-TgCandidate $raw $card.Id
-        if ($raw.Expired) { continue }
+        if ($clip.Decision -eq 'Expired') { continue }
         if ($card.Kind -eq 'Caption') {
             if (!(Test-TgCaptionOpen $Service $clip)) { continue }
             $text = "Reply here with the replacement caption for $($clip.Id)."
@@ -22,6 +22,7 @@ function Send-TgPrompt {
         if ($prompt.Status -ne 'Ready') { continue }
         $prompt.RawId = $raw.Id
         $prompt.Game = $raw.Game
+        $prompt.Actions = @(Get-TgAction Raw $Service.Config)
         $times = foreach ($clip in $raw.Candidates) { "$($clip.Start)-$($clip.End) s" }
         $text = "Recording $($raw.Name). $($times -join ', ')"
         if ($open.Count) { $text += ' A choice drops all pending clips from this recording.' }
@@ -42,14 +43,15 @@ function Send-TgBatch {
         $page = 0
         foreach ($item in $items) {
             $line = "$($item.Game) ($($item.Id)), $($item.Duration) s, $($item.Size) bytes, $($item.CostUsd) USD."
-            if (!$page -or $card.Text.Length + $line.Length -ge 4096) {
+            $line = [Environment]::NewLine + $line
+            if (!$page -or $card.Text.Length + $line.Length -gt 4096) {
                 $page++
                 $card = Get-TgMessage $Service Batch "$Day/$page"
                 $card.Text = 'Process all pending recordings on this list?'
                 $card.Members = @()
                 $state.Batch += $card.Key
             }
-            $card.Text += [Environment]::NewLine + $line
+            $card.Text += $line
             $card.Members += $item.Key
         }
         Save-TgState $Service
@@ -63,10 +65,12 @@ function Send-TgBatch {
 function Send-TgReminder {
     param([IDictionary] $Service)
     $count = 0
+    $active = @{}
     $due = foreach ($raw in $Service.State.Raws.Values) {
         foreach ($clip in $raw.Candidates) {
             if ($clip.Decision -ne 'Pending' -or !$clip.SentAt) { continue }
             $count++
+            if ($clip.Reminder) { $active[$clip.Reminder] = $true }
             $age = ($Service.Now - [DateTimeOffset]$clip.SentAt).TotalDays
             if (!$clip.Reminder -and $age -ge $Service.Options.ReminderDays) { $clip }
         }
@@ -75,12 +79,13 @@ function Send-TgReminder {
         $subject = Get-TgKey (($due.Key | Sort-Object) -join '/')
         $card = Get-TgMessage $Service Reminder $subject
         foreach ($clip in $due) { $clip.Reminder = $card.Key }
-        $card.Open = $count
+        $active[$card.Key] = $true
         Save-TgState $Service
     }
-    foreach ($card in $Service.State.Messages.Values) {
-        if ($card.Kind -eq 'Reminder' -and $card.Status -eq 'Ready') {
-            Send-TgMessage $Service $card "Clips waiting for a decision: $($card.Open)."
+    foreach ($key in $active.Keys) {
+        $card = $Service.State.Messages[$key]
+        if ($card.Status -eq 'Ready') {
+            Send-TgMessage $Service $card "Clips waiting for a decision: $count."
         }
     }
 }

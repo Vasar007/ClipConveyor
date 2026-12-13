@@ -99,7 +99,7 @@ function Register-TgQuestion {
             if (!(Test-TgName $Data.Game) -or $Data.Duration -le 0 -or $Data.Size -le 0 -or
                 ![double]::IsFinite($Data.CostUsd) -or $Data.CostUsd -lt 0) { throw 'Invalid approval data.' }
             $card = Get-TgMessage $Service Long $Data.Id
-            if (!$card.Id) {
+            if ($card.Status -eq 'Ready') {
                 $card.Id = $Data.Id
                 $card.Game = $Data.Game
                 $card.Duration = $Data.Duration
@@ -200,7 +200,8 @@ function Get-TgSnapshot {
 function Invoke-TgReceiver {
     param([IDictionary] $Config, [IDictionary] $Request, [DateTimeOffset] $Now)
     $service = Get-TgContext $Config Service $Now
-    if ($Request.Version -ne 1 -or $Request.Route -cne (Get-TgKey "$($service.Owner)/$($service.Channel)") -or
+    if (($Request.Version -isnot [int] -and $Request.Version -isnot [long]) -or $Request.Version -ne 1 -or
+        $Request.Route -isnot [string] -or $Request.Route -cne $service.Route -or
         $Request.Operation -isnot [string] -or $Request.Data -isnot [IDictionary]) {
         throw 'Invalid service request.'
     }

@@ -31,17 +31,23 @@ function Send-TgPost {
         if ($card.Slot -eq $slot) { return }
         if ($card.Day -eq $day) { $used++ }
     }
-    if ($used -ge $Service.Options.PostsPerDay) { return }
+    if ($used -ge $Service.Options.PostsPerDay) {
+        $state.EmptySlot = $slot
+        Save-TgState $Service
+        return
+    }
     if ($state.EmptySlot -eq $slot -and $slot -ne $Local.ToString('yyyy-MM-dd/HH:mm', [cultureinfo]::InvariantCulture)) {
         return
     }
 
+    $editing = $false
     foreach ($item in Get-TgQueue $Service) {
         $post = $state.Messages[$item.Publication]
         if ($post.Status -ne 'Ready') { continue }
         $raw = Get-TgRaw $Service $item.RawId
         $clip = Get-TgCandidate $raw $item.Id
         if ($clip.Decision -cne 'Post' -or !$clip.FileId) { throw 'The queue lacks approval.' }
+        if ($clip.CaptionKey) { $editing = $true; continue }
         $post.Slot = $slot
         $post.Day = $day
         $caption = Format-ClipCaption $Service.Config $clip
@@ -61,8 +67,10 @@ function Send-TgPost {
         Sync-TgStock $Service
         return @{ Id = $item.Id; RawId = $item.RawId; MessageId = $post.MessageId }
     }
-    $state.EmptySlot = $slot
-    Save-TgState $Service
+    if (!$editing) {
+        $state.EmptySlot = $slot
+        Save-TgState $Service
+    }
 }
 
 function Invoke-ClipTelegramService {
@@ -71,6 +79,7 @@ function Invoke-ClipTelegramService {
         [Parameter(Mandatory)] [IDictionary] $Config,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     Invoke-TgLocked (Get-TgContext $Config Service $Now) {
         param($service)
         $local = Get-TgLocalTime $service

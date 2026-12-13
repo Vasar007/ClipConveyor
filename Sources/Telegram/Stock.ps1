@@ -61,13 +61,11 @@ function Sync-TgStock {
 }
 
 function Write-TgStock {
-    param([IDictionary] $Service, [IDictionary] $Item, [string] $Content)
+    param([IDictionary] $Service, [IDictionary] $Item, [byte[]] $Content)
     $path = Get-TgStockPath $Service $Item
     if ([File]::Exists($path)) { throw 'A file already occupies the stock path.' }
-    if ($Content.Length -ne 4 * [Math]::Ceiling($Item.Size / 3)) { throw 'Invalid upload length.' }
-    $bytes = [Convert]::FromBase64String($Content)
-    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($bytes))
-    if ($bytes.Length -ne $Item.Size -or $hash -cne $Item.Hash) { throw 'The upload differs from the review.' }
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData($Content))
+    if ($Content.Length -ne $Item.Size -or $hash -cne $Item.Hash) { throw 'The upload differs from the review.' }
 
     $item.Writing = $true
     Save-TgState $Service
@@ -75,7 +73,7 @@ function Write-TgStock {
     $temp = [Path]::Combine([Path]::GetDirectoryName($path), [Path]::GetRandomFileName() + '.part')
     $stream = [File]::Open($temp, 'CreateNew', 'Write', 'None')
     try {
-        $stream.Write($bytes, 0, $bytes.Length)
+        $stream.Write($Content, 0, $Content.Length)
         $stream.Flush($true)
     }
     finally { $stream.Dispose() }

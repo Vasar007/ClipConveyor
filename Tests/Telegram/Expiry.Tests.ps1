@@ -43,6 +43,21 @@ try {
         $expired.Candidates[0].OwnerTags.Count -or $expired.Candidates[0].Comments.Count) {
         throw 'Expiry lost its receipt or kept labels for an undecided candidate.'
     }
+    $changed = $open.Clone()
+    $changed.Candidates = @(@{ Id = 'other'; Decision = 'Pending' })
+    if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
+        throw 'A receipt authorized a different candidate set.'
+    }
+    $changed.Candidates[0] = @{ Id = $open.Candidates[0].Id; Decision = 'Pending' }
+    $changed.RawDecision = 'Keep'
+    if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
+        throw 'A receipt overrode a local recording choice.'
+    }
+    $changed.RawDecision = $null
+    $changed.Candidates[0].Decision = 'Post'
+    if ((Close-ClipReview @call -Raw $changed).Status -ne 'Conflict') {
+        throw 'A receipt overrode a local Post.'
+    }
     Add-TestTap $config $reviews[0] Post
     $null = Add-ClipTelegramUpdate @call -MessageId $reviews[0].MessageId -Text 'Ignore this #tag'
     $service = Invoke-ClipTelegramService @call
@@ -87,6 +102,25 @@ try {
     $stale.Candidates[0].Decision = 'Drop'
     if ((Close-ClipReview @call -Raw $stale).Status -ne 'Expired') {
         throw 'A Drop alone must not block retention after sync.'
+    }
+    $null = Invoke-ClipTelegramService @call
+    $reason = Get-TestMessage $config Reason
+    if (!$reason) { throw 'Retention lost the reason prompt for a Drop.' }
+    $null = Add-ClipTelegramUpdate @call -MessageId $reason.MessageId -Text 'Too early'
+    $null = Add-ClipTelegramUpdate @call -MessageId $receipt.MessageId -Text 'Later #better'
+    $null = Invoke-ClipTelegramService @call
+    $saved = ((Sync-ClipTelegram @call).Raws | Where-Object Id -CEQ stale).Candidates[0]
+    if ($saved.Decision -ne 'Drop' -or $saved.DropReason -cne 'Too early' -or
+        $saved.Comments[0] -cne 'Later' -or $saved.OwnerTags[0] -cne 'better') {
+        throw 'Retention discarded labels for a dropped candidate.'
+    }
+
+    $partial = Initialize-TestRaw $config partial
+    $partial.Candidates += (Initialize-TestRaw $config unseen).Candidates[0]
+    $null = Send-ClipReview @call -Raw $partial -Candidate $partial.Candidates[0]
+    $call.Now = $call.Now.AddDays(30)
+    if ((Close-ClipReview @call -Raw $partial).Status -ne 'Conflict') {
+        throw 'A recording with an unseen candidate became eligible for retention.'
     }
     'Expiry, reminders and event tests passed.'
 }

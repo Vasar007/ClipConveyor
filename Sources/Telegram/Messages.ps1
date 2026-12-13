@@ -3,13 +3,14 @@ using namespace System.Collections
 function Find-ClipTelegramChat {
     [CmdletBinding()]
     param([Parameter(Mandatory)] [IDictionary] $Config)
+    $ErrorActionPreference = 'Stop'
 
     if ($Config.Telegram.Mode -ne 'Live' -or $Config.Setup.Preset -notin 'Split','PCOnly' -or
         ($Config.Setup.Preset -eq 'Split' -and $Config.Setup.LocalTarget -ne 'Service')) {
         throw 'Run discovery only on the live polling host.'
     }
     $folder = Get-TgDirectory $Config.Setup.Paths.Work @('Telegram', 'Live', 'Service')
-    $lock = [IO.File]::Open([IO.Path]::Combine($folder, 'state.lock'), 'OpenOrCreate', 'ReadWrite', 'None')
+    $lock = Open-TgLock $folder $Config.Telegram.LockTimeoutSeconds
     try {
         # With no offset the poller can still read these updates.
         $reply = Invoke-ClipBotApi -Config $Config -Method getUpdates -Body @{ limit = 100; timeout = 0 }
@@ -40,7 +41,7 @@ function Get-TgAction {
         Batch { 'ProcessAll' }
         Review { 'Post'; 'Drop'; 'Caption' }
         Raw {
-            if ($Config.Recordings.RemovalEnabled -ne $false) { 'Remove' }
+            if ($Config.Recordings.RemovalEnabled -is [bool] -and $Config.Recordings.RemovalEnabled) { 'Remove' }
             'Archive'; 'Keep'
         }
     }
@@ -127,10 +128,16 @@ function Send-TgMessage {
     $Card.AttemptAt = $Context.At
     Save-TgState $Context
     $response = Invoke-TgApi $Context $method $body $UploadPath $Card.Kind
+    if ($response.NotSent -is [bool] -and $response.NotSent) {
+        $Card.Status = 'Ready'
+        Save-TgState $Context
+        throw 'Telegram request did not start. Check the local configuration.'
+    }
     if ($response.ok -isnot [bool]) { throw 'Unknown Telegram response.' }
     if ($response.ok) {
         $result = $response.result
-        if ($null -eq $result.message_id -or $result.chat.id -ne $body.chat_id) {
+        if ($null -eq $result.message_id -or ($result.chat.id -isnot [long] -and $result.chat.id -isnot [int]) -or
+            $result.chat.id -ne $body.chat_id) {
             throw 'Telegram did not return a receipt for the expected chat.'
         }
         Complete-TgMessage $Context $Card $result.message_id $result.video.file_id
@@ -162,6 +169,7 @@ function Send-ClipFailure {
         [ValidateSet('Failed','Disk','OverBudget','ArchiveUnavailable')] [string] $Reason = 'Failed',
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     $messages = @{
         Failed = 'The run failed.'
         Disk = 'The run stopped because disk space is low.'
@@ -185,6 +193,7 @@ function Get-ClipTelegramPending {
         [Parameter(Mandatory)] [ValidateSet('PC','Service')] [string] $Role,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     Invoke-TgLocked (Get-TgContext $Config $Role $Now) {
         param($ctx)
         $pending = foreach ($card in $ctx.State.Messages.Values) {
@@ -214,6 +223,7 @@ function Resolve-ClipTelegramSend {
         [string] $FileId,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     if ($Outcome -eq 'Sent' -and $MessageId -le 0) { throw 'Provide the message ID from the chat.' }
     $receipt = @{ Key = $Key; Outcome = $Outcome; MessageId = $MessageId; FileId = $FileId }
     Invoke-TgLocked (Get-TgContext $Config $Role $Now) {

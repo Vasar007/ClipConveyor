@@ -120,6 +120,33 @@ try {
     if (!(Invoke-ClipTelegramService @call).Posted) { throw 'The first local slot was lost.' }
     $call.Now = $call.Now.AddHours(1)
     if ((Invoke-ClipTelegramService @call).Posted) { throw 'A repeated clock hour reused the same slot.' }
+    $config = Get-TestConfig (Join-Path $root 'NoMidnight')
+    $config.Telegram.Slots = @('08:00','16:00')
+    $config.Telegram.PostsPerDay = 1
+    $call = @{ Config = $config; Now = [DateTimeOffset]'2031-02-01T07:00:00Z' }
+    foreach ($id in 'a','b','c') {
+        $null = Submit-TestReview $call (Initialize-TestRaw $config $id)
+        $call.Now = $call.Now.AddMinutes(1)
+    }
+    $call.Now = [DateTimeOffset]'2031-02-01T08:00:00Z'
+    foreach ($id in 'ca','cb') {
+        if ((Invoke-ClipTelegramService @call).Posted.Id -cne $id) { throw 'Missed the morning slot.' }
+        $call.Now = $call.Now.AddHours(8)
+        if ((Invoke-ClipTelegramService @call).Posted) { throw 'The daily cap allowed a second post.' }
+        $call.Now = $call.Now.AddHours(8)
+        if ((Invoke-ClipTelegramService @call).Posted) { throw 'The blocked slot moved to midnight.' }
+        $call.Now = $call.Now.AddHours(8)
+    }
+    $last = @(Get-TestMessage $config Review)[-1]
+    Add-TestTap $config $last Caption
+    if ((Invoke-ClipTelegramService @call).Posted) { throw 'Posting ignored an open caption prompt.' }
+    $caption = Get-TestMessage $config Caption
+    $null = Add-ClipTelegramUpdate @call -MessageId $caption.MessageId -Text 'Final edit'
+    $call.Now = $call.Now.AddMinutes(1)
+    if ((Invoke-ClipTelegramService @call).Posted.Id -cne 'cc' -or
+        !(Get-TestMessage $config Post | Where-Object Text -Match 'Final edit')) {
+        throw 'A pending edit missed the free slot or posted the old draft.'
+    }
     'Posting, stock and time zone tests passed.'
 }
 finally {

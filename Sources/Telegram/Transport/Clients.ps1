@@ -109,6 +109,7 @@ function Invoke-ClipBotApi {
 
     $ErrorActionPreference = 'Stop'
     $secret = $client = $request = $response = $null
+    $category = 'Configuration'
     try {
         if ($Config.Telegram.Mode -isnot [string] -or $Config.Telegram.Mode -ne 'Live' -or
             $Method -cnotin 'getUpdates', 'answerCallbackQuery', 'sendVideo', 'sendMessage') {
@@ -148,11 +149,15 @@ function Invoke-ClipBotApi {
         }
 
         # A network exception can contain the URL. Keep it out of the PowerShell error history.
+        $category = 'Network'
         $send = $client.SendAsync($request)
-        if ([System.Threading.Tasks.Task]::WaitAny(@($send), $timeout) -lt 0 -or !$send.IsCompletedSuccessfully) {
+        if ([System.Threading.Tasks.Task]::WaitAny(@($send), $timeout) -lt 0 -or $send.IsCanceled) {
+            $category = 'Timeout'
             throw 'No response.'
         }
+        if (!$send.IsCompletedSuccessfully) { throw 'Request failed.' }
         $response = $send.Result
+        $category = 'Protocol'
         $bytes = $response.Content.ReadAsByteArrayAsync().GetAwaiter().GetResult()
         $text = [System.Text.UTF8Encoding]::new($false, $true).GetString($bytes)
         if ($response.IsSuccessStatusCode -and $text.Contains($key)) {
@@ -162,7 +167,10 @@ function Invoke-ClipBotApi {
         Read-ClipBotResponse -Reply $reply -Status $response.StatusCode -Method $Method
     }
     catch {
-        throw 'Could not determine the result of the Telegram request.'
+        if ($category -eq 'Configuration') {
+            return @{ ok = $false; NotSent = $true; Category = 'Configuration' }
+        }
+        throw "Could not determine the result of the Telegram request. ($category)"
     }
     finally {
         if ($response) { $response.Dispose() }
@@ -193,36 +201,107 @@ function Get-ClipSshStartInfo {
     return $info
 }
 
+function Read-ClipServiceRequest {
+    param([System.IO.Stream] $Stream)
+
+    $ErrorActionPreference = 'Stop'
+    # A read can include the first video bytes. Keep them out of the UTF-8 decoder.
+    $buffer = [byte[]]::new(1MB + 1)
+    $used = 0
+    do {
+        if ($used -eq $buffer.Length) { throw 'Oversized request header.' }
+        $count = $Stream.Read($buffer, $used, $buffer.Length - $used)
+        if (!$count) { throw 'Missing request header or newline.' }
+        $end = [Array]::IndexOf($buffer, [byte] 10, $used, $count)
+        $used += $count
+    } while ($end -lt 0)
+
+    $json = [Text.UTF8Encoding]::new($false, $true).GetString($buffer, 0, $end)
+    $request = ConvertFrom-ClipWireJson -Json $json
+    $data = $request['Data']
+    if ($request['Operation'] -isnot [string] -or $data -isnot [System.Collections.IDictionary] -or
+        $data.Contains('Content') -or $request.Contains('Content')) {
+        throw 'Invalid request header.'
+    }
+
+    $size = 0
+    if ($request.Operation -ceq 'Stock') {
+        $size = $data['Size']
+        if ($size -isnot [long] -or $size -lt 1 -or $size -ge 50000000) {
+            throw 'Invalid video size.'
+        }
+    }
+    $received = $used - $end - 1
+    if ($received -gt $size) { throw 'Unexpected bytes after the request.' }
+    if ($size) {
+        $content = [byte[]]::new($size)
+        [Array]::Copy($buffer, $end + 1, $content, 0, $received)
+        $Stream.ReadExactly($content, $received, $size - $received)
+        $data.Content = $content
+    }
+    if ($Stream.ReadByte() -ne -1) { throw 'Unexpected bytes after the request.' }
+    return $request
+}
+
 function Invoke-ClipSshExchange {
     param([System.Collections.IDictionary] $Config, [System.Collections.IDictionary] $Request)
 
     $ErrorActionPreference = 'Stop'
     $process = $deadline = $null
+    $category = 'Configuration'
     try {
         $info = Get-ClipSshStartInfo $Config
 
-        $json = ConvertTo-Json -InputObject $Request -Depth 100 -Compress -WarningAction Stop
+        $header = $Request
+        $content = $null
+        if ($Request.Operation -ceq 'Stock') {
+            $content = $Request.Data.Content
+            if ($content -isnot [byte[]] -or !$content.Length -or $content.Length -ge 50000000) {
+                throw 'Invalid video content.'
+            }
+            $header = @{
+                Version = $Request.Version
+                Route = $Request.Route
+                Operation = $Request.Operation
+                Data = @{ RawId = $Request.Data.RawId; Id = $Request.Data.Id; Size = $content.Length }
+            }
+            $seconds = $Config.Telegram.StockTimeoutSeconds
+        }
+        else {
+            $seconds = $Config.Telegram.RequestTimeoutSeconds
+        }
+        $json = ConvertTo-Json -InputObject $header -Depth 100 -Compress -WarningAction Stop
         $bytes = [System.Text.Encoding]::UTF8.GetBytes($json + "`n")
-        $timeout = [TimeSpan]::FromSeconds($Config.Telegram.RequestTimeoutSeconds)
+        if ($bytes.Length -gt 1MB + 1) { throw 'Oversized request header.' }
+        $timeout = [TimeSpan]::FromSeconds($seconds)
         if ($timeout -le [TimeSpan]::Zero) { throw 'Invalid SSH timeout.' }
         $deadline = [System.Threading.CancellationTokenSource]::new($timeout)
+        $category = 'Start'
         $process = [System.Diagnostics.Process]::Start($info)
 
         # Drain both pipes before the write. A full pipe can block the receiver.
+        $category = 'Transfer'
         $output = $process.StandardOutput.ReadToEndAsync()
         $errors = $process.StandardError.BaseStream.CopyToAsync([System.IO.Stream]::Null)
         $pipe = $process.StandardInput.BaseStream
         $write = $pipe.WriteAsync($bytes, 0, $bytes.Length)
         [void] $write.WaitAsync($deadline.Token).GetAwaiter().GetResult()
+        if ($null -ne $content) {
+            $write = $pipe.WriteAsync($content, 0, $content.Length)
+            [void] $write.WaitAsync($deadline.Token).GetAwaiter().GetResult()
+        }
         $pipe.Close()
+        $category = 'Receiver'
         [void] $process.WaitForExitAsync($deadline.Token).GetAwaiter().GetResult()
         if ($process.ExitCode -ne 0) { throw 'Receiver failed.' }
         [void] $errors.WaitAsync($deadline.Token).GetAwaiter().GetResult()
+        $category = 'Protocol'
         $reply = $output.WaitAsync($deadline.Token).GetAwaiter().GetResult()
         ConvertFrom-ClipWireJson -Json $reply
     }
     catch {
-        throw 'Could not complete the SSH exchange.'
+        if ($deadline -and $deadline.IsCancellationRequested) { $category = 'Timeout' }
+        throw "Could not complete the SSH exchange. ($category)"
     }
     finally {
         if ($deadline) { $deadline.Dispose() }

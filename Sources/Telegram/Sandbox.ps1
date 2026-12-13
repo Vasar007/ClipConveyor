@@ -12,6 +12,7 @@ function Get-ClipTelegramSandbox {
         [Parameter(Mandatory)] [IDictionary] $Config,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
     Invoke-TgLocked (Get-TgSandbox $Config $Now) {
         param($bot)
         @{ Messages = @($bot.State.Messages.Values | Sort-Object MessageId) }
@@ -29,6 +30,7 @@ function Add-ClipTelegramUpdate {
         [long] $ChatId,
         [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
     )
+    $ErrorActionPreference = 'Stop'
 
     $sandbox = Get-TgSandbox $Config $Now
     if (!$PSBoundParameters.ContainsKey('SenderId')) { $SenderId = $sandbox.Owner }
