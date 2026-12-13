@@ -79,6 +79,11 @@ try {
     $config.Setup.Paths = @{ Work = Join-Path $git.FullName 'nested/area'; Taste = $temp.FullName }
     Assert-Refusal 'Keep judge data outside Git.'
 
+    $clone = $temp.CreateSubdirectory('clone')
+    $null = $clone.CreateSubdirectory('.git')
+    $config.Setup.Paths.Work = Join-Path $clone.FullName 'nested/area'
+    Assert-Refusal 'Keep judge data outside Git.'
+
     $target = $temp.CreateSubdirectory('target')
     $aliasPath = Join-Path $temp.FullName 'linked'
     $null = New-Item -ItemType ($IsWindows ? 'Junction' : 'SymbolicLink') -Path $aliasPath -Target $target.FullName
