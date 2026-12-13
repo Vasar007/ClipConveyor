@@ -12,7 +12,9 @@ function Assert-Refusal {
 
 $start = [DateTimeOffset]'2031-02-01T07:00:00Z'
 if ($Probe) {
-    $config = Get-TestConfig (Join-Path ([IO.Path]::GetTempPath()) $Folder)
+    $area = Join-Path ([IO.Path]::GetTempPath()) $Folder
+    if ($Probe -eq 'UnknownEdit') { $area = Join-Path $area 'Edit' }
+    $config = Get-TestConfig $area
     $call = @{ Config = $config; Now = $start }
     switch ($Probe) {
         Limit {
@@ -41,7 +43,7 @@ if ($Probe) {
             Send-ClipReview @call -Raw $raw -Candidate $raw.Candidates[0]
         }
         InvalidName { Request-ClipFolder @call -Folder '../unsafe' }
-        UnknownPost {
+        { $_ -in 'UnknownPost','UnknownEdit' } {
             $config.Telegram.Responder = {
                 param($method, $body)
                 if ($method -eq 'sendVideo' -and $body.chat_id -lt 0) { throw 'Simulated lost reply.' }
@@ -103,6 +105,7 @@ try {
 
     Assert-Refusal UnknownPost 'Simulated lost reply'
     $call.Now = $start.AddHours(1)
+    Add-TestTap $config @(Get-TestMessage $config Review)[-1] Caption
     $null = Invoke-ClipTelegramService @call
     $call.Now = $start.AddHours(9)
     $null = Invoke-ClipTelegramService @call
@@ -112,6 +115,9 @@ try {
     }
     $null = Resolve-ClipTelegramSend @call -Role Service -Key $pending[0].Key -Outcome Sent -MessageId 9
     $null = Invoke-ClipTelegramService @call
+    if ((Get-TestMessage $config Caption) -or (Get-TestMessage $config Post)) {
+        throw 'A completed post reopened an edit or repeated the delivery.'
+    }
     $receipt = Add-ClipPost @call -Raw $raw -Candidate $raw.Candidates[0]
     if ($receipt.Status -ne 'Posted' -or $receipt.Stocked -or (Get-ClipTelegramPending @call -Role Service).Pending.Count) {
         throw 'A reconciled send did not free its slot in the stock.'
@@ -160,6 +166,29 @@ try {
     $null = Invoke-ClipTelegramService @call
     if ([IO.File]::ReadAllText($prior) -cne 'previous output') {
         throw 'A prior file was overwritten or deleted.'
+    }
+    $config = Get-TestConfig (Join-Path $root 'Edit')
+    $call = @{ Config = $config; Now = $start }
+    $null = Submit-TestReview $call (Initialize-TestRaw $config edit)
+    Assert-Refusal UnknownEdit 'Simulated lost reply'
+    $call.Now = $start.AddMinutes(61)
+    Add-TestTap $config (Get-TestMessage $config Review) Caption
+    $null = Invoke-ClipTelegramService @call
+    $post = (Get-ClipTelegramPending @call -Role Service).Pending[0]
+    if (Get-TestMessage $config Caption) { throw 'A post with no receipt allowed an edit too soon.' }
+    $null = Resolve-ClipTelegramSend @call -Role Service -Key $post.Key -Outcome NotSent
+    $call.Now = $call.Now.AddMinutes(1)
+    $null = Invoke-ClipTelegramService @call
+    $prompts = @(Get-TestMessage $config Caption)
+    if ($prompts.Count -ne 1 -or (Get-TestMessage $config Post)) {
+        throw 'A held caption tap did not survive reconciliation.'
+    }
+    $null = Add-ClipTelegramUpdate @call -MessageId $prompts[0].MessageId -Text 'Corrected draft'
+    $null = Invoke-ClipTelegramService @call
+    $null = Invoke-ClipTelegramService @call
+    $posts = @(Get-TestMessage $config Post)
+    if ($posts.Count -ne 1 -or $posts[0].Text -notmatch 'Corrected draft') {
+        throw 'The post did not use the recovered caption exactly once.'
     }
     'Send recovery and rejection tests passed.'
 }

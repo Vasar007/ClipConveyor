@@ -134,6 +134,14 @@ try {
     if ((Close-ClipReview @call -Raw $partial).Status -ne 'Conflict') {
         throw 'A recording with an unseen candidate became eligible for retention.'
     }
+    $numeric = Initialize-TestRaw $config '123'
+    $null = Send-ClipReview @call -Raw $numeric -Candidate $numeric.Candidates[0]
+    $call.Now = $call.Now.AddDays(30)
+    if ((Close-ClipReview @call -Raw $numeric).Status -ne 'Expired') { throw 'A valid string ID was refused.' }
+    $numeric.Id = @('123')
+    if ((Close-ClipReview @call -Raw $numeric).Status -ne 'Conflict') { throw 'An array reused a raw receipt.' }
+    $numeric.Id = 123L
+    if ((Close-ClipReview @call -Raw $numeric).Status -ne 'Conflict') { throw 'A number reused a raw receipt.' }
     'Expiry, reminders and event tests passed.'
 }
 finally {

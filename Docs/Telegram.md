@@ -61,6 +61,7 @@ The PC and service keep separate state. The same calls work after a restart.
 ## Connect a bot
 
 Live mode sends videos to a real chat and channel. Use the sandbox first.
+The live steps require Setup and the full `Invoke-ClipConveyor.ps1` runner.
 The owner connects the bot before the first live trial.
 
 1. Create a dedicated bot with [BotFather](https://core.telegram.org/bots/features#botfather).
@@ -129,7 +130,7 @@ The service needs a work folder and bot access. It needs no media tools.
 
 Use one generated recording and a future posting slot.
 The owner must first agree to the real post. Use the
-[pipeline commands](Pipeline.md) with the private file for each host.
+[runner commands](../README.md) with the private file for each host.
 Before scheduling, run the roles by hand after every tap or reply.
 
 | Layout | After each tap or reply | At the posting slot |
@@ -261,6 +262,8 @@ Only a request that can reach Telegram needs a delivery decision.
 A timeout can occur after Telegram accepts a message.
 The sending host records an uncertain send before the network call.
 It holds that item until an operator resolves the outcome.
+If the owner taps Caption during a post hold, the service saves the tap.
+It asks for the edit after `NotSent` and discards the tap after `Sent`.
 
 1. On the sending host, load the same configuration and modules.
    Use `PC` for questions and reviews, or `Service` for posts and prompts.

@@ -161,6 +161,10 @@ function Invoke-TgInput {
         if (!$question -or $Item.Action -cnotin $question.Actions) { return $true }
         if ($question.Status -eq 'Sent' -and $question.MessageId -ne $Item.MessageId) { return $true }
         if ($Item.Action -eq 'Remove' -and !(Test-TgRemovalEnabled $Service.Config)) { return $true }
+        if ($Item.Action -ceq 'Caption') {
+            $queued = $Service.State.Queue[$Item.Key]
+            if ($queued -and $Service.State.Messages[$queued.Publication].Status -eq 'Uncertain') { return $false }
+        }
         if ($question.RawId -and $Waiting.Contains($question.RawId)) { return $false }
     }
     $awaiting = $false
@@ -220,6 +224,7 @@ function Receive-TgUpdate {
 
 function Close-TgRaw {
     param([IDictionary] $Service, [IDictionary] $Data)
+    if ($Data.RawId -isnot [string]) { return @{ Status = 'Conflict'; Candidates = @() } }
     $raw = Get-TgRaw $Service $Data.RawId
     $conflict = @{ Status = 'Conflict'; Candidates = $raw.Candidates }
     if ($null -ne $Data.RawDecision -and ($Data.RawDecision -isnot [string] -or $Data.RawDecision.Length)) {
