@@ -81,10 +81,13 @@ function Invoke-ClipTelegramService {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)] [IDictionary] $Config,
-        [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow
+        [DateTimeOffset] $Now = [DateTimeOffset]::UtcNow,
+        [scriptblock] $SaveEvents
     )
     $ErrorActionPreference = 'Stop'
-    Invoke-TgLocked (Get-TgContext $Config Service $Now) {
+    $context = Get-TgContext $Config Service $Now
+    $context.SaveEvents = $SaveEvents
+    Invoke-TgLocked $context {
         param($service)
         $local = Get-TgLocalTime $service
         $day = $local.ToString('yyyy-MM-dd', [cultureinfo]::InvariantCulture)
@@ -97,7 +100,12 @@ function Invoke-ClipTelegramService {
         Send-TgReport $service
 
         $state = $service.State
-        $events = @($state.Events | Select-Object -Skip ([int]$state.ReportedEvents))
+        $events = @()
+        if ($state.Events.Count -gt [int]$state.ReportedEvents) {
+            $events = @($state.Events | Select-Object -Skip ([int]$state.ReportedEvents))
+            # A failed log write must leave this batch available on the next poll.
+            if ($service.SaveEvents) { $null = & $service.SaveEvents $events }
+        }
         $state.ReportedEvents = $state.Events.Count
         Save-TgState $service
         @{ Status = 'Complete'; Posted = $posted; Events = $events }

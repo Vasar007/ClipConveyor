@@ -1,0 +1,35 @@
+{
+  "Setup": {
+    "Preset": "PCOnly",
+    "LocalTarget": "PC",
+    "Paths": {
+      "Work": "C:/ClipDemo/Work",
+      "Recorder": "C:/ClipDemo/Recorder",
+      "Library": "C:/ClipDemo/Library",
+      "Quarantine": "C:/ClipDemo/Quarantine",
+      "Taste": "C:/ClipDemo/Taste",
+      "GoldManifest": "C:/ClipDemo/Gold.json"
+    },
+    "Guard": {
+      "Processes": [],
+      "MaxCpuPercent": 0,
+      "MinFreeMemoryMB": 0,
+      "MinFreeDiskGB": 0
+    },
+    "Notification": { "Enabled": false }
+  },
+  "Media": { "Encoder": "Software" },
+  "Recordings": {
+    "Allow": ["Demo"],
+    "GameMap": { "Demo": "Demo" },
+    "IntakeMode": "Copy",
+    "StabilitySeconds": 1,
+    "RemovalEnabled": false,
+    "RetentionEnabled": false
+  },
+  "Telegram": { "Mode": "Sandbox" },
+  "Pipeline": {
+    "Convert": true,
+    "OfflineResult": "C:/ClipDemo/Answer.json"
+  }
+}
