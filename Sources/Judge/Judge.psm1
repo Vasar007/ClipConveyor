@@ -766,7 +766,7 @@ function Read-JudgeResponse {
 function Invoke-JudgeRequest {
     param (
         [IDictionary] $Raw, [IDictionary] $Config, [string] $Directory,
-        [string] $Message, [IDictionary] $Allowance, [scriptblock] $Guard
+        [string] $Message, [IDictionary] $Allowance
     )
 
     $judge = $Config.Judge
@@ -782,7 +782,6 @@ function Invoke-JudgeRequest {
         Turns = 0
     }
 
-    Assert-JudgeGuard $Guard
     # A crash or an unreadable reply must not free the same money for another call.
     Write-JudgeCharge $path $record
     $launch = @{
@@ -857,6 +856,7 @@ function Invoke-ClipJudge {
     )
 
     $ErrorActionPreference = 'Stop'
+    # Only omission permits an unguarded call.
     if ($PSBoundParameters.ContainsKey('Guard') -and $null -eq $Guard) {
         throw [OperationCanceledException]::new('Judge work is paused.')
     }
@@ -898,10 +898,11 @@ function Invoke-ClipJudge {
         }
         $message = Get-JudgeMessage $evidence $bounds $Config $run.FullName
         $empty = $run.CreateSubdirectory('input')
-        # Preparation can cross midnight. Charge the day when the request starts.
+        Assert-JudgeGuard $Guard
+        # Preparation and the guard can cross midnight. Charge the day the request starts.
         $allowance = Get-JudgeAllowance $root $Config.Judge
         if ($allowance.Limit -le 0) { return Get-JudgeResult 'OverBudget' }
-        return Invoke-JudgeRequest $bounds $Config $empty.FullName $message $allowance -Guard $Guard
+        return Invoke-JudgeRequest $bounds $Config $empty.FullName $message $allowance
     }
     finally {
         try {

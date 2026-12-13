@@ -14,6 +14,7 @@ $state = @{ Starts = [Collections.Generic.List[string]]::new(); Checks = 0; Perm
     $script:fixture = $State
     function script:Invoke-JudgeProcess {
         param ($Role, $Arguments, $Directory, $InputLine)
+        # The trace counts heavy launches. FFprobe only reads metadata.
         if ($Role -eq 'FFprobe') {
             $video = @{ codec_type = 'video'; duration = '12'; disposition = @{ attached_pic = 0 } }
             $audio = @{ codec_type = 'audio' }

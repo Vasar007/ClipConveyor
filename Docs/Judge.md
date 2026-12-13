@@ -36,12 +36,15 @@ $answer = Invoke-ClipJudge -Raw $raw -Config $config
 ```
 
 To pause between steps, pass a trusted script block with `-Guard`.
-The judge calls it with no arguments before each FFmpeg process
-and before it reserves money for the model. Return only `$true`
-to continue. Any other output raises `OperationCanceledException`.
+FFprobe reads the recording metadata first. The judge calls the block
+with no arguments before each FFmpeg process and before the final
+budget lookup for the model. Return only the Boolean `$true` to continue.
+Any other result raises `OperationCanceledException`. This includes
+no output and an explicit `-Guard $null`.
+
 The judge propagates errors from the guard. A refusal starts no model
 and reserves no money. It leaves a running program alone.
-Omit the parameter to run without these checks.
+Omit the parameter to run without the guard.
 Do not put the script block in JSON.
 
 A live call sends images and text to Claude. The images can contain

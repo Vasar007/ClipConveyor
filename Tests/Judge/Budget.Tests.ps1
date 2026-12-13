@@ -214,6 +214,17 @@ try {
     $null = Invoke-Answer $ok
     Assert-Budget ($double.Limit -ceq '0.09') 'Charge the UTC day when the request starts.'
 
+    $config.Setup.Paths.Work = Join-Path $temp.FullName 'guard midnight'
+    $double.Now = [DateTimeOffset]::Parse('2001-01-01T23:59:59+00:00')
+    $double.Output = ConvertTo-Json $ok -Depth 6 -Compress
+    $guard = {
+        $double.Now = $double.Now.AddSeconds(1)
+        $true
+    }.GetNewClosure()
+    $null = Invoke-ClipJudge -Raw $raw -Config $config -Guard $guard
+    $null = Invoke-Answer $ok
+    Assert-Budget ($double.Limit -ceq '0.09') 'Charge the new day if the model guard crosses midnight.'
+
     if ($IsWindows) {
         $config.Setup.Paths.Work = Join-Path $temp.FullName 'held file'
         $double.HoldFile = $true
