@@ -1,6 +1,17 @@
+# Dependabot opens its pull requests against the default branch.
 version: 2
+
 updates:
-  - package-ecosystem: github-actions
-    directory: /
+  # One pull request a month for all GitHub Actions.
+  - package-ecosystem: "github-actions"
+    directory: "/"
     schedule:
-      interval: weekly
+      interval: "monthly"
+    groups:
+      github-actions:
+        patterns:
+          - "*"
+    commit-message:
+      prefix: "ci(deps)"
+    assignees:
+      - "Vasar007"
